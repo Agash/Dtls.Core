@@ -114,22 +114,17 @@ internal sealed partial class DtlsProtocol
         }
 
         _cidsIssued += count;
-        SendPostHandshake(
-            NewMessage(
-                HandshakeType.NewConnectionId,
-                w =>
+        SendPostHandshake(NewMessage(HandshakeType.NewConnectionId, w =>
+            {
+                WireWriter.Vector list = w.BeginVector16();
+                foreach (byte[] cid in cids)
                 {
-                    WireWriter.Vector list = w.BeginVector16();
-                    foreach (byte[] cid in cids)
-                    {
-                        w.WriteVector8(cid);
-                    }
-
-                    list.End();
-                    w.WriteUInt8(immediate ? CidImmediate : CidSpare);
+                    w.WriteVector8(cid);
                 }
-            )
-        );
+
+                list.End();
+                w.WriteUInt8(immediate ? CidImmediate : CidSpare);
+            }));
     }
 
     private void ReceiveNewConnectionId(byte[] body)

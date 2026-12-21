@@ -56,9 +56,8 @@ internal sealed partial class DtlsProtocol
             fromClient,
             _transcript.Hash(_suite.PrfHash)
         );
-        HandshakeMessage finished = NewMessage(
-            HandshakeType.Finished,
-            w => w.WriteBytes(verifyData)
+        HandshakeMessage finished = NewMessage(HandshakeType.Finished, w =>
+            w.WriteBytes(verifyData)
         );
         _transcript.Add(finished);
         return finished;

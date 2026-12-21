@@ -41,9 +41,8 @@ public sealed class ParserFuzzTests
             (HandshakeType.ServerHello, static b => _ = ServerHello.Decode(b)),
             (HandshakeType.Certificate, static b => _ = CertificateMessage.Decode(b)),
             (HandshakeType.ServerKeyExchange, static b => _ = ServerKeyExchange.Decode(b)),
-            (
-                HandshakeType.CertificateRequest,
-                static b => _ = Handshake.CertificateRequest.Decode(b)
+            (HandshakeType.CertificateRequest, static b =>
+                _ = Handshake.CertificateRequest.Decode(b)
             ),
             (HandshakeType.ClientKeyExchange, static b => _ = ClientKeyExchange.Decode(b)),
             (HandshakeType.CertificateVerify, static b => _ = CertificateVerify.Decode(b)),
@@ -56,21 +55,17 @@ public sealed class ParserFuzzTests
                 $"no {type} captured"
             );
             decode(seeds[0]); // the seed itself decodes
-            Fuzz(
-                type.ToString(),
-                seeds,
-                input =>
+            Fuzz(type.ToString(), seeds, input =>
+            {
+                try
                 {
-                    try
-                    {
-                        decode(input);
-                    }
-                    catch (DtlsException)
-                    {
-                        // Refused as malformed: what a decoder is for.
-                    }
+                    decode(input);
                 }
-            );
+                catch (DtlsException)
+                {
+                    // Refused as malformed: what a decoder is for.
+                }
+            });
         }
     }
 
@@ -81,16 +76,12 @@ public sealed class ParserFuzzTests
     public async Task RecordLayer_MutatedDatagrams_AreDroppedNotThrown(DtlsProtocols version)
     {
         List<byte[]> datagrams = await CaptureAsync(version);
-        Fuzz(
-            $"records {version}",
-            datagrams,
-            static input =>
-            {
-                using RecordLayer records = new(1500);
-                Discard handler = default;
-                records.Read(input, ref handler);
-            }
-        );
+        Fuzz($"records {version}", datagrams, static input =>
+        {
+            using RecordLayer records = new(1500);
+            Discard handler = default;
+            records.Read(input, ref handler);
+        });
     }
 
     // A handshake whose datagrams are corrupted in flight completes or fails with a DtlsException

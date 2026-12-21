@@ -238,9 +238,8 @@ internal sealed partial class DtlsProtocol
             return;
         }
 
-        HandshakeMessage update = NewMessage(
-            HandshakeType.KeyUpdate,
-            w => w.WriteUInt8(requestUpdate ? (byte)1 : (byte)0)
+        HandshakeMessage update = NewMessage(HandshakeType.KeyUpdate, w =>
+            w.WriteUInt8(requestUpdate ? (byte)1 : (byte)0)
         );
         Flight flight = new();
         flight.AddMessage(_records.WriteEpoch, update);
@@ -337,9 +336,8 @@ internal sealed partial class DtlsProtocol
     private HandshakeMessage FinishedMessage13(bool fromClient)
     {
         byte[] verifyData = VerifyData13(fromClient);
-        HandshakeMessage finished = NewMessage(
-            HandshakeType.Finished,
-            w => w.WriteBytes(verifyData)
+        HandshakeMessage finished = NewMessage(HandshakeType.Finished, w =>
+            w.WriteBytes(verifyData)
         );
         _transcript13!.Add13(finished.Type, finished.Body);
         return finished;

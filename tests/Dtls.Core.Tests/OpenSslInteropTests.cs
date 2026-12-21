@@ -270,8 +270,7 @@ public sealed partial class OpenSslInteropTests
             Certificate = Path.GetTempFileName();
             Key = Path.GetTempFileName();
             File.WriteAllText(Certificate, certificate.ExportCertificatePem());
-            AsymmetricAlgorithm key =
-                (AsymmetricAlgorithm?)certificate.GetECDsaPrivateKey()
+            AsymmetricAlgorithm key = (AsymmetricAlgorithm?)certificate.GetECDsaPrivateKey()
                 ?? certificate.GetRSAPrivateKey()!;
             using (key)
             {

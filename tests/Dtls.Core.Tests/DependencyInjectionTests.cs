@@ -18,22 +18,18 @@ public sealed class DependencyInjectionTests
         ServiceCollection services = new();
         _ = services
             .AddSingleton<ILoggerFactory>(log)
-            .AddDtlsClient(
-                "webrtc",
-                options =>
-                    Copy(HandshakeTests.Client(clientCertificate, serverCertificate), options)
+            .AddDtlsClient("webrtc", options =>
+                Copy(HandshakeTests.Client(clientCertificate, serverCertificate), options)
             )
-            .AddDtlsServer(
-                "webrtc",
-                options =>
-                    Copy(
-                        HandshakeTests.Server(
-                            serverCertificate,
-                            clientCertificate,
-                            cookieExchange: true
-                        ),
-                        options
-                    )
+            .AddDtlsServer("webrtc", options =>
+                Copy(
+                    HandshakeTests.Server(
+                        serverCertificate,
+                        clientCertificate,
+                        cookieExchange: true
+                    ),
+                    options
+                )
             );
         await using ServiceProvider provider = services.BuildServiceProvider();
         DtlsConnectionFactory factory = provider.GetRequiredService<DtlsConnectionFactory>();
