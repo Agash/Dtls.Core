@@ -30,6 +30,8 @@ Dtls.Core.DtlsClientConnectionOptions
 Dtls.Core.DtlsClientConnectionOptions.ClientAuthenticationOptions.get -> System.Net.Security.SslClientAuthenticationOptions!
 Dtls.Core.DtlsClientConnectionOptions.ClientAuthenticationOptions.set -> void
 Dtls.Core.DtlsClientConnectionOptions.DtlsClientConnectionOptions() -> void
+Dtls.Core.DtlsClientConnectionOptions.SendPostQuantumKeyShare.get -> bool
+Dtls.Core.DtlsClientConnectionOptions.SendPostQuantumKeyShare.set -> void
 Dtls.Core.DtlsConnection
 Dtls.Core.DtlsConnection.CloseAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Dtls.Core.DtlsConnection.DisposeAsync() -> System.Threading.Tasks.ValueTask

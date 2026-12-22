@@ -61,6 +61,8 @@ internal sealed class ProtocolSettings : IDisposable
 
     public bool CookieExchange { get; private init; }
 
+    public bool SendPostQuantumKeyShare { get; private init; }
+
     public ImmutableArray<SslApplicationProtocol> ApplicationProtocols { get; private init; } = [];
 
     public int MaximumDatagramSize { get; }
@@ -120,6 +122,7 @@ internal sealed class ProtocolSettings : IDisposable
                 ssl.TargetHost,
                 validatingServer: true
             ),
+            SendPostQuantumKeyShare = options.SendPostQuantumKeyShare,
             ApplicationProtocols = [.. ssl.ApplicationProtocols ?? []],
         }.Checked();
     }

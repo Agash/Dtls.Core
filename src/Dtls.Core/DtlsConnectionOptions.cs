@@ -207,6 +207,15 @@ public sealed class DtlsClientConnectionOptions : DtlsConnectionOptions
     /// </summary>
     public SslClientAuthenticationOptions ClientAuthenticationOptions { get; set; } = null!;
 
+    /// <summary>
+    /// Whether the first DTLS 1.3 message already carries a key share for the post-quantum group
+    /// X25519MLKEM768 (RFC 10024), next to the X25519 one. The share takes that message into a second
+    /// datagram, which some DTLS servers do not accept. False by default: the group is then only named, and
+    /// a server that wants it asks for the share, which can cost a round trip. Has no effect where the
+    /// platform has no ML-KEM.
+    /// </summary>
+    public bool SendPostQuantumKeyShare { get; set; }
+
     internal void Validate()
     {
         ValidateCommon();

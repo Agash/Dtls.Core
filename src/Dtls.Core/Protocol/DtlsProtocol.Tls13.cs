@@ -18,7 +18,7 @@ internal sealed partial class DtlsProtocol
     private DtlsProtocols _version;
     private Transcript? _transcript13;
     private KeySchedule13? _schedule;
-    private KeyShare? _keyShare13;
+    private readonly List<KeyExchange13> _offers13 = [];
     private byte[]? _clientHandshakeSecret;
     private byte[]? _serverHandshakeSecret;
     private byte[]? _readTrafficSecret;
@@ -419,15 +419,24 @@ internal sealed partial class DtlsProtocol
 
         _clientHandshakeSecret = null;
         _serverHandshakeSecret = null;
-        _keyShare13?.Dispose();
-        _keyShare13 = null;
+        ForgetOffers13();
+    }
+
+    private void ForgetOffers13()
+    {
+        foreach (KeyExchange13 offer in _offers13)
+        {
+            offer.Dispose();
+        }
+
+        _offers13.Clear();
     }
 
     private void Dispose13()
     {
         _transcript13?.Dispose();
         _schedule?.Dispose();
-        _keyShare13?.Dispose();
+        ForgetOffers13();
         foreach (
             byte[]? secret in (byte[]?[])
                 [

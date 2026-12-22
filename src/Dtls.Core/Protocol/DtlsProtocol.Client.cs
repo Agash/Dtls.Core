@@ -19,10 +19,20 @@ internal sealed partial class DtlsProtocol
     {
         bool allows12 = _settings.Allows12;
         bool allows13 = _settings.Allows13;
-        Extensions extensions = new Extensions()
+        Extensions extensions = new();
+        if (_cookie13 is not null)
+        {
+            // First, so that it is in the first datagram of a fragmented ClientHello: a server can then
+            // verify the client before it keeps any of the rest.
+            _ = extensions.Add(ExtensionType.Cookie, Messages13.Cookie(_cookie13));
+        }
+
+        _ = extensions
             .Add(
                 ExtensionType.SupportedGroups,
-                HelloExtensions.SupportedGroups(KeyShare.SupportedGroups)
+                HelloExtensions.SupportedGroups(
+                    allows13 ? KeyExchange13.SupportedGroups : KeyShare.SupportedGroups
+                )
             )
             .Add(
                 ExtensionType.SignatureAlgorithms,
@@ -72,7 +82,11 @@ internal sealed partial class DtlsProtocol
 
         if (allows13)
         {
-            _keyShare13 ??= KeyShare.Create(KeyShare.SupportedGroups.First());
+            if (_offers13.Count == 0)
+            {
+                OfferKeyExchanges13();
+            }
+
             _ = extensions
                 .Add(
                     ExtensionType.SupportedVersions,
@@ -84,12 +98,10 @@ internal sealed partial class DtlsProtocol
                 )
                 .Add(
                     ExtensionType.KeyShare,
-                    Messages13.ClientKeyShares([(_keyShare13.Group, _keyShare13.PublicKey)])
+                    Messages13.ClientKeyShares(
+                        _offers13.Select(static offer => (offer.Group, offer.ClientShare))
+                    )
                 );
-            if (_cookie13 is not null)
-            {
-                _ = extensions.Add(ExtensionType.Cookie, Messages13.Cookie(_cookie13));
-            }
         }
 
         ClientHello hello = new(

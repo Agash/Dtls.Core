@@ -4,7 +4,7 @@
 
 | Area | DTLS 1.3 (RFC 9147) | DTLS 1.2 (RFC 6347) |
 | --- | --- | --- |
-| Key exchange | ECDHE on P-256, P-384 | ECDHE on P-256, P-384 |
+| Key exchange | X25519MLKEM768 (RFC 10024) where the platform has ML-KEM; ECDHE on X25519, P-256, P-384 | ECDHE on X25519, P-256, P-384 |
 | Cipher suites | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | ECDHE-ECDSA/RSA with AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
 | Authentication | X.509 certificates, both sides; ECDSA (curve-bound), RSA-PSS | X.509 certificates, both sides; ECDSA, RSA-PSS, RSA PKCS #1 |
 | Address validation | Stateless HelloRetryRequest cookie | Stateless HelloVerifyRequest cookie |

@@ -94,7 +94,7 @@ internal sealed partial class DtlsProtocol
         // RFC 8446 section 4.2.8: of the shares the client sent, the one this server prefers. A client
         // that sent none this server uses gets a HelloRetryRequest; one whose share is usable but not
         // preferred is not asked again, which would cost a round trip.
-        (NamedGroup shareGroup, byte[]? shareKey) = KeyShare
+        (NamedGroup shareGroup, byte[]? shareKey) = KeyExchange13
             .SupportedGroups.Select(g => shares.Find(s => s.Group == g))
             .FirstOrDefault(static s => s.Key is not null);
         _suite = suite;
@@ -129,9 +129,14 @@ internal sealed partial class DtlsProtocol
         }
         else if (_settings.CookieExchange || shareKey is null)
         {
-            NamedGroup group = shareKey is null
-                ? KeyShare.SupportedGroups.FirstOrDefault(groups.Contains)
-                : default;
+            // The cookie costs a round trip already, so the preferred group is asked for along with it
+            // where the client names it without a share.
+            NamedGroup group = KeyExchange13.SupportedGroups.FirstOrDefault(groups.Contains);
+            if (group == shareGroup)
+            {
+                group = default;
+            }
+
             if (shareKey is null && group == default)
             {
                 throw DtlsException.HandshakeFailure(
@@ -284,15 +289,14 @@ internal sealed partial class DtlsProtocol
     {
         LocalCredential credential = _settings.Credential!;
         SignatureScheme scheme = Signatures.Choose13(credential, _peerSignatureSchemes);
-        _keyShare13 = KeyShare.Create(group);
-        byte[] shared = _keyShare13.DeriveSecret(clientKey);
+        (byte[] serverShare, byte[] shared) = KeyExchange13.Answer(group, clientKey);
         NegotiatedGroup = group;
         Extensions extensions = new Extensions()
             .Add(
                 ExtensionType.SupportedVersions,
                 Messages13.SelectedVersion(ProtocolVersion.Dtls13)
             )
-            .Add(ExtensionType.KeyShare, Messages13.ServerKeyShare(group, _keyShare13.PublicKey));
+            .Add(ExtensionType.KeyShare, Messages13.ServerKeyShare(group, serverShare));
         AnswerConnectionId(extensions);
         AnswerReturnRoutability(extensions);
         HandshakeMessage serverHello = NewMessage(

@@ -1,5 +1,6 @@
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using Dtls.Core.Crypto;
 using Dtls.Core.Handshake;
 
 namespace Dtls.Core.Tests;
@@ -142,6 +143,53 @@ public sealed class VersionTests
         }
     }
 
+    // RFC 10024: X25519MLKEM768 is for DTLS 1.3. The cookie round trip asks for its share; without a cookie
+    // the X25519 share that arrived is used, unless the client sent the hybrid one too.
+    [TestMethod]
+    [DataRow(DtlsProtocols.Dtls13, true, false, true, DisplayName = "asked for with the cookie")]
+    [DataRow(DtlsProtocols.Dtls13, false, false, false, DisplayName = "named only")]
+    [DataRow(DtlsProtocols.Dtls13, false, true, true, DisplayName = "sent at once")]
+    [DataRow(DtlsProtocols.Dtls13, true, true, true, DisplayName = "sent at once, with a cookie")]
+    [DataRow(DtlsProtocols.Dtls12, true, true, false, DisplayName = "server speaks DTLS 1.2")]
+    public async Task Handshake_PostQuantumGroup_IsUsedWhereItCostsNoRoundTrip(
+        DtlsProtocols serverVersions,
+        bool cookieExchange,
+        bool sendShare,
+        bool expectHybrid
+    )
+    {
+        if (!KeyExchange13.IsSupported(NamedGroup.X25519MLKem768))
+        {
+            Assert.Inconclusive("This platform has no ML-KEM.");
+        }
+
+        List<int> datagrams = [];
+        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
+            new DatagramPair(
+                toServer: (_, datagram) =>
+                {
+                    datagrams.Add(datagram.Length);
+                    return true;
+                }
+            ),
+            DtlsProtocols.Dtls12 | DtlsProtocols.Dtls13,
+            serverVersions,
+            DtlsKeyType.EcdsaP256,
+            cookieExchange,
+            sendPostQuantumKeyShare: sendShare
+        );
+        await using (client)
+        await using (server)
+        {
+            Assert.AreEqual(
+                expectHybrid ? NamedGroup.X25519MLKem768 : NamedGroup.X25519,
+                client.NegotiatedGroup
+            );
+            await AssertAgreeAsync(client, server);
+            Assert.IsLessThanOrEqualTo(1200, datagrams.Max());
+        }
+    }
+
     [TestMethod]
     public async Task KeyUpdate_Dtls13_BothSidesKeepTalking()
     {
@@ -185,7 +233,8 @@ public sealed class VersionTests
         DtlsKeyType keyType,
         bool cookieExchange,
         TimeSpan? retransmission = null,
-        int maximumDatagram = 1200
+        int maximumDatagram = 1200,
+        bool sendPostQuantumKeyShare = false
     )
     {
         using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned(keyType);
@@ -202,6 +251,7 @@ public sealed class VersionTests
         clientOptions.LoggerFactory = _log;
         serverOptions.LoggerFactory = _log;
         clientOptions.EnabledProtocols = clientVersions;
+        clientOptions.SendPostQuantumKeyShare = sendPostQuantumKeyShare;
         serverOptions.EnabledProtocols = serverVersions;
         clientOptions.MaximumDatagramSize = maximumDatagram;
         serverOptions.MaximumDatagramSize = maximumDatagram;
@@ -242,8 +292,7 @@ public sealed class VersionTests
     private async Task AssertAgreeAsync(DtlsConnection client, DtlsConnection server)
     {
         Assert.AreEqual(client.NegotiatedCipherSuite, server.NegotiatedCipherSuite);
-        Assert.AreEqual(NamedGroup.X25519, client.NegotiatedGroup, "RFC 9325 section 4.2.1");
-        Assert.AreEqual(NamedGroup.X25519, server.NegotiatedGroup);
+        Assert.AreEqual(client.NegotiatedGroup, server.NegotiatedGroup);
         CollectionAssert.AreEqual(
             client.SrtpKeyingMaterial!.ClientMasterKey.ToArray(),
             server.SrtpKeyingMaterial!.ClientMasterKey.ToArray()

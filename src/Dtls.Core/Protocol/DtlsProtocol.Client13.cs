@@ -85,22 +85,36 @@ internal sealed partial class DtlsProtocol
         }
 
         (NamedGroup group, byte[] key) = Messages13.ReadServerKeyShare(share);
-        if (group != _keyShare13!.Group)
-        {
-            throw DtlsException.IllegalParameter(
-                "the server's key share is not for the group offered"
+        KeyExchange13 exchange = _offers13.Find(offer => offer.Group == group)
+            ?? throw DtlsException.IllegalParameter(
+                "the server's key share is not for a group offered"
             );
-        }
 
         _peerRandom = hello.Random;
         AcceptConnectionId(hello.Extensions);
         AcceptReturnRoutability(hello.Extensions);
         _transcript13!.Add13(message.Type, message.Body);
-        byte[] shared = _keyShare13.DeriveSecret(key);
-        NegotiatedGroup = _keyShare13.Group;
+        byte[] shared = exchange.Complete(key);
+        NegotiatedGroup = group;
         DeriveHandshakeSecrets(shared);
         System.Security.Cryptography.CryptographicOperations.ZeroMemory(shared);
         _step = Step.EncryptedExtensions;
+    }
+
+    // The shares of the first ClientHello: the most preferred ECDHE group. A share for X25519MLKEM768 is
+    // 1216 bytes and takes the ClientHello into a second datagram, so without the setting the group is only
+    // named, and a server that wants it asks (RFC 8446 section 4.2.8).
+    private void OfferKeyExchanges13()
+    {
+        if (
+            _settings.SendPostQuantumKeyShare
+            && KeyExchange13.IsSupported(NamedGroup.X25519MLKem768)
+        )
+        {
+            _offers13.Add(KeyExchange13.Offer(NamedGroup.X25519MLKem768));
+        }
+
+        _offers13.Add(KeyExchange13.Offer(KeyShare.SupportedGroups.First()));
     }
 
     // The server wants a different key share, a cookie, or both (RFC 8446 §4.1.4, RFC 9147 §5.1): the
@@ -117,15 +131,17 @@ internal sealed partial class DtlsProtocol
         if (request.Extensions.TryGet(ExtensionType.KeyShare, out ReadOnlySpan<byte> selected))
         {
             NamedGroup group = Messages13.ReadSelectedGroup(selected);
-            if (!KeyShare.IsSupported(group) || group == _keyShare13!.Group)
+            if (
+                !KeyExchange13.IsSupported(group) || _offers13.Exists(offer => offer.Group == group)
+            )
             {
                 throw DtlsException.IllegalParameter(
                     $"the HelloRetryRequest asks for the group {group}"
                 );
             }
 
-            _keyShare13.Dispose();
-            _keyShare13 = KeyShare.Create(group);
+            ForgetOffers13();
+            _offers13.Add(KeyExchange13.Offer(group));
             changed = true;
         }
 
