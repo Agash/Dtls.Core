@@ -92,6 +92,11 @@ internal readonly record struct HandshakeMessage(
 // are ignored rather than buffered, and none may exceed the size limit, so a peer cannot make this
 // hold unbounded memory.
 //
+// Unauthenticated fragments that contradict each other cannot be told apart, and either may be forged. A few
+// versions of such a message are kept side by side, each fragment joins every version it agrees with, and the
+// oldest version to complete is the message. A forgery that arrives between the fragments of a message then
+// does not undo them.
+//
 // It also recognises the peer retransmitting: when this side has answered a flight and the whole of
 // that flight arrives again, the peer lost the answer and it is sent again. Only a complete
 // retransmission counts, never a stray fragment, so a forged or duplicated datagram cannot make this
@@ -99,11 +104,12 @@ internal readonly record struct HandshakeMessage(
 internal sealed class HandshakeReassembler(int maximumMessage)
 {
     private const int Window = 8;
+    private const int MaximumVersions = 4;
 
-    private readonly Dictionary<ushort, Assembly> _partial = [];
+    private readonly Dictionary<ushort, List<Assembly>> _partial = [];
     private readonly Queue<HandshakeMessage> _complete = [];
     private readonly List<(ushort Sequence, HandshakeType Type, int Length)> _delivered = [];
-    private readonly Dictionary<ushort, Assembly> _previousFlight = [];
+    private readonly Dictionary<ushort, Coverage> _previousFlight = [];
     private bool _previousFlightSeen;
 
     public ushort Next { get; private set; }
@@ -141,11 +147,11 @@ internal sealed class HandshakeReassembler(int maximumMessage)
         if (fragment.MessageSeq < Next)
         {
             if (
-                _previousFlight.TryGetValue(fragment.MessageSeq, out Assembly? previous)
+                _previousFlight.TryGetValue(fragment.MessageSeq, out Coverage? previous)
                 && previous.Matches(fragment)
             )
             {
-                _ = previous.Fill(fragment.Offset, fragment.Body, keep: false);
+                previous.Cover(fragment.Offset, fragment.Body.Length);
                 _previousFlightSeen = true;
             }
 
@@ -171,51 +177,97 @@ internal sealed class HandshakeReassembler(int maximumMessage)
             );
         }
 
-        if (!_partial.TryGetValue(fragment.MessageSeq, out Assembly? partial))
+        if (!_partial.TryGetValue(fragment.MessageSeq, out List<Assembly>? versions))
         {
-            partial = new Assembly(fragment.Type, fragment.Length, keep: true);
-            _partial.Add(fragment.MessageSeq, partial);
+            versions = [];
+            _partial.Add(fragment.MessageSeq, versions);
         }
-        else if (!partial.Matches(fragment))
+
+        int contiguous = versions is [Assembly oldest, ..] ? oldest.Contiguous : 0;
+        if (authenticated)
         {
-            if (authenticated || partial.IsComplete)
+            if (!AddAuthenticated(versions, fragment))
             {
                 return false;
             }
-
-            // Two unauthenticated fragments disagree on the message: either may be forged. The newer
-            // one replaces the incomplete older one, so a forgery cannot hold the slot for good; the
-            // genuine message wins once the peer retransmits it.
-            partial = new Assembly(fragment.Type, fragment.Length, keep: true);
-            _partial[fragment.MessageSeq] = partial;
         }
-
-        _outOfOrder |= fragment.MessageSeq != Next || fragment.Offset > partial.Contiguous;
-        if (!partial.Fill(fragment.Offset, fragment.Body, keep: true))
+        else if (!AddUnauthenticated(versions, fragment))
         {
-            // RFC 9147 §5.5: a retransmission may split a message differently but must not change it.
-            if (authenticated)
-            {
-                throw DtlsException.IllegalParameter(
-                    "a handshake fragment contradicts an earlier one"
-                );
-            }
-
-            // Unauthenticated, either may be the forgery: the newer starts the message over, as for a
-            // mismatched type or length.
-            partial = new Assembly(fragment.Type, fragment.Length, keep: true);
-            _partial[fragment.MessageSeq] = partial;
-            _ = partial.Fill(fragment.Offset, fragment.Body, keep: true);
+            return false;
         }
 
-        while (_partial.TryGetValue(Next, out Assembly? next) && next.IsComplete)
+        _outOfOrder |= fragment.MessageSeq != Next || fragment.Offset > contiguous;
+        while (
+            _partial.TryGetValue(Next, out List<Assembly>? candidates)
+            && candidates.Find(static v => v.IsComplete) is { } next
+        )
         {
             _ = _partial.Remove(Next);
-            _complete.Enqueue(new HandshakeMessage(next.Type, Next, next.Body!));
+            _complete.Enqueue(new HandshakeMessage(next.Type, Next, next.Body));
             _delivered.Add((Next, next.Type, next.Length));
             Next++;
         }
 
+        return true;
+    }
+
+    // An authenticated fragment is the peer's, so it displaces whatever unauthenticated ones left here.
+    private static bool AddAuthenticated(List<Assembly> versions, in HandshakeFragment fragment)
+    {
+        _ = versions.RemoveAll(static v => !v.IsAuthenticated);
+        if (versions.Count == 0)
+        {
+            versions.Add(new Assembly(fragment.Type, fragment.Length, authenticated: true));
+        }
+
+        Assembly message = versions[0];
+        if (!message.Matches(fragment))
+        {
+            return false;
+        }
+
+        // RFC 9147 §5.5: a retransmission may split a message differently but must not change it.
+        return message.Fill(fragment.Offset, fragment.Body)
+            ? true
+            : throw DtlsException.IllegalParameter(
+                "a handshake fragment contradicts an earlier one"
+            );
+    }
+
+    private static bool AddUnauthenticated(List<Assembly> versions, in HandshakeFragment fragment)
+    {
+        if (versions is [{ IsAuthenticated: true }, ..])
+        {
+            return false;
+        }
+
+        bool joined = false;
+        foreach (Assembly version in versions)
+        {
+            joined |= version.Matches(fragment) && version.Fill(fragment.Offset, fragment.Body);
+        }
+
+        if (joined)
+        {
+            return true;
+        }
+
+        // The oldest incomplete one makes room, so forgeries cannot hold the message for good: the genuine
+        // one is complete once the peer retransmits it.
+        if (versions.Count == MaximumVersions)
+        {
+            int incomplete = versions.FindIndex(static v => !v.IsComplete);
+            if (incomplete < 0)
+            {
+                return false;
+            }
+
+            versions.RemoveAt(incomplete);
+        }
+
+        Assembly added = new(fragment.Type, fragment.Length, authenticated: false);
+        _ = added.Fill(fragment.Offset, fragment.Body);
+        versions.Add(added);
         return true;
     }
 
@@ -228,7 +280,7 @@ internal sealed class HandshakeReassembler(int maximumMessage)
         _previousFlight.Clear();
         foreach ((ushort sequence, HandshakeType type, int length) in _delivered)
         {
-            _previousFlight[sequence] = new Assembly(type, length, keep: false);
+            _previousFlight[sequence] = new Coverage(type, length);
         }
 
         _delivered.Clear();
@@ -245,24 +297,24 @@ internal sealed class HandshakeReassembler(int maximumMessage)
         }
 
         _previousFlightSeen = false;
-        foreach (Assembly assembly in _previousFlight.Values)
+        foreach (Coverage message in _previousFlight.Values)
         {
-            if (!assembly.IsComplete)
+            if (!message.IsComplete)
             {
                 return false;
             }
         }
 
-        foreach (Assembly assembly in _previousFlight.Values)
+        foreach (Coverage message in _previousFlight.Values)
         {
-            assembly.Reset();
+            message.Reset();
         }
 
         return _previousFlight.Count > 0;
     }
 
-    // Which bytes of a message have arrived, and (for a message still to be delivered) the bytes.
-    private sealed class Assembly(HandshakeType type, int length, bool keep)
+    // Which bytes of a message have arrived.
+    private class Coverage(HandshakeType type, int length)
     {
         private readonly bool[] _have = new bool[length];
         private int _missing = length;
@@ -271,43 +323,54 @@ internal sealed class HandshakeReassembler(int maximumMessage)
 
         public int Length { get; } = length;
 
-        public byte[]? Body { get; } = keep ? new byte[length] : null;
-
         public bool IsComplete => _missing == 0;
 
         // How far the message has arrived without a gap.
         public int Contiguous => _have.AsSpan().IndexOf(false) is int gap and >= 0 ? gap : Length;
 
+        protected ReadOnlySpan<bool> Have => _have;
+
         public bool Matches(in HandshakeFragment fragment) =>
             fragment.Type == Type && fragment.Length == Length;
 
-        // Adds bytes; false, adding nothing, when they differ from bytes already received there.
-        public bool Fill(int offset, ReadOnlySpan<byte> bytes, bool keep)
+        public void Cover(int offset, int count)
         {
-            Span<bool> have = _have.AsSpan(offset, bytes.Length);
-            if (keep)
-            {
-                Span<byte> body = Body.AsSpan(offset, bytes.Length);
-                for (int i = 0; i < have.Length; i++)
-                {
-                    if (have[i] && body[i] != bytes[i])
-                    {
-                        return false;
-                    }
-                }
-
-                bytes.CopyTo(body);
-            }
-
-            _missing -= have.Length - have.Count(true);
+            Span<bool> have = _have.AsSpan(offset, count);
+            _missing -= count - have.Count(true);
             have.Fill(true);
-            return true;
         }
 
         public void Reset()
         {
             Array.Clear(_have);
             _missing = Length;
+        }
+    }
+
+    // One version of a message still to be delivered, with its bytes.
+    private sealed class Assembly(HandshakeType type, int length, bool authenticated)
+        : Coverage(type, length)
+    {
+        public bool IsAuthenticated { get; } = authenticated;
+
+        public byte[] Body { get; } = new byte[length];
+
+        // Adds bytes; false, adding nothing, when they differ from bytes already received there.
+        public bool Fill(int offset, ReadOnlySpan<byte> bytes)
+        {
+            ReadOnlySpan<bool> have = Have.Slice(offset, bytes.Length);
+            Span<byte> body = Body.AsSpan(offset, bytes.Length);
+            for (int i = 0; i < have.Length; i++)
+            {
+                if (have[i] && body[i] != bytes[i])
+                {
+                    return false;
+                }
+            }
+
+            bytes.CopyTo(body);
+            Cover(offset, bytes.Length);
+            return true;
         }
     }
 }

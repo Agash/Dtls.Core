@@ -49,6 +49,40 @@ public sealed class ReassemblerTests
     }
 
     [TestMethod]
+    public void Add_ForgeriesBetweenTheFragments_DeliversTheGenuineMessage()
+    {
+        HandshakeReassembler reassembler = new(1024);
+        byte[] body = new byte[100];
+        _ = Add(reassembler, body, 0, 60, authenticated: false);
+        for (byte i = 1; i <= 3; i++)
+        {
+            byte[] forged = new byte[100];
+            forged[50] = i;
+            _ = Add(reassembler, forged, 0, 60, authenticated: false);
+        }
+
+        _ = Add(reassembler, body, 60, 40, authenticated: false);
+
+        Assert.IsTrue(reassembler.TryDequeue(out HandshakeMessage message));
+        CollectionAssert.AreEqual(body, message.Body);
+        Assert.IsFalse(reassembler.TryDequeue(out _));
+    }
+
+    [TestMethod]
+    public void Add_AuthenticatedFragment_DisplacesAForgedOne()
+    {
+        HandshakeReassembler reassembler = new(1024);
+        byte[] forged = new byte[50];
+        _ = Add(reassembler, forged, 0, 20, authenticated: false);
+        byte[] body = [.. Enumerable.Range(0, 100).Select(static i => (byte)i)];
+
+        Assert.IsTrue(Add(reassembler, body, 0, 100, authenticated: true));
+
+        Assert.IsTrue(reassembler.TryDequeue(out HandshakeMessage message));
+        CollectionAssert.AreEqual(body, message.Body);
+    }
+
+    [TestMethod]
     public void Add_DeclaredLengthOverTheLimit_AllocatesNothing()
     {
         HandshakeReassembler reassembler = new(1024);

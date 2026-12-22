@@ -42,7 +42,8 @@ feeds thousands of random and mutated datagrams during and after handshakes):
   the bytes present, handshake message lengths against `MaximumHandshakeMessageSize` before any buffer
   exists, and at most 8 messages are reassembled at once.
 - **Fragments may overlap but not disagree.** A contradicting fragment in an authenticated record is an
-  illegal_parameter; in an unprotected one it starts the message over, since either may be forged.
+  illegal_parameter; in unprotected ones either may be forged, so up to four versions are kept and the oldest to
+  complete is used.
 - **Epochs and sequence numbers never wrap.** A 48-bit record sequence number, a 16-bit message_seq or
   an epoch that would wrap ends the connection with a DtlsException. Dtls.Core counts epochs in 16 bits,
   which allows 65,532 DTLS 1.3 key updates.
