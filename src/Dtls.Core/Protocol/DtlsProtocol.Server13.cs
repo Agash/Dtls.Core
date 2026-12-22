@@ -181,6 +181,9 @@ internal sealed partial class DtlsProtocol
         Flight flight = new();
         flight.AddMessage(0, request);
         Transmit(flight);
+
+        // The version is chosen again with the next ClientHello.
+        _version = DtlsProtocols.None;
         LogCookieSent();
     }
 
