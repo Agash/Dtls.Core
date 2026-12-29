@@ -93,8 +93,9 @@ options.ConnectionIdLength = 8;  // ask the peer to put an 8-byte identifier in 
 `LocalConnectionId` and `RemoteConnectionId` show what was agreed. Over a transport that implements
 `IMobileDatagramTransport`, such as a bound `UdpDatagramTransport`, the connection follows the peer to a
 new address when a record arrives from there that carries this side's identifier, authenticates, and is
-newer than every record before it (RFC 9146 section 6), so a replayed or forged datagram cannot redirect
-it.
+newer than every record before it (RFC 9146 section 6), and the address answers a return routability check
+(draft-ietf-tls-dtls-rrc). A replayed, forged or diverted datagram cannot redirect it.
+`PeerAddressValidation` leaves the check to an application that validates addresses itself, as ICE does.
 
 DTLS 1.3 also changes identifiers during the connection: `IssueConnectionIdsAsync` gives the peer new
 ones, to use at once or keep as spares; `RequestConnectionIdsAsync` asks the peer for spares; and
@@ -143,7 +144,7 @@ retransmissions and dropped records. Nothing secret is logged or measured.
 
 The version is negotiated: a client offers every version in `EnabledProtocols` (DTLS 1.2 and 1.3 by
 default) in one ClientHello, and the server picks the highest both allow. `NegotiatedProtocol` says
-which. A server that allows DTLS 1.3 marks a DTLS 1.2 handshake (RFC 8446 §4.1.3), so a client that
+which. A server that allows DTLS 1.3 marks a DTLS 1.2 handshake (RFC 9846 section 4.2.3), so a client that
 also allows 1.3 detects an attacker who strips the 1.3 offer and fails rather than falling back.
 Nothing retries with a lower version after a failure: that would undo the protection.
 

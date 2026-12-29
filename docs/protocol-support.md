@@ -5,22 +5,20 @@
 | Area | DTLS 1.3 (RFC 9147) | DTLS 1.2 (RFC 6347) |
 | --- | --- | --- |
 | Key exchange | X25519MLKEM768 (RFC 10024) where the platform has ML-KEM; ECDHE on X25519, P-256, P-384 | ECDHE on X25519, P-256, P-384 |
-| Cipher suites | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 | ECDHE-ECDSA/RSA with AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 |
+| Cipher suites | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, AES-128-CCM | ECDHE-ECDSA/RSA with AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305; ECDHE-ECDSA with AES-CCM, and AES-CCM-8 when named |
 | Authentication | X.509 certificates, both sides; ECDSA (curve-bound), RSA-PSS | X.509 certificates, both sides; ECDSA, RSA-PSS, RSA PKCS #1 |
 | Address validation | Stateless HelloRetryRequest cookie | Stateless HelloVerifyRequest cookie |
 | Reliability | Flight retransmission with ACKs; fragmentation to the path MTU | Flight retransmission; fragmentation to the path MTU |
 | After the handshake | KeyUpdate (both ways), NewConnectionId and RequestConnectionId, NewSessionTicket acknowledged and ignored | No renegotiation (refused with no_renegotiation) |
 | Extensions | use_srtp, ALPN, supported_groups, signature_algorithms, cookie, connection_id, record_size_limit | use_srtp, ALPN, extended master secret, renegotiation_info, connection_id, record_size_limit |
 | Connection IDs | In the unified header (RFC 9147 section 9); changed during the connection | `tls12_cid` records (RFC 9146) |
-| Moving peers | Followed to a new address on an authenticated, newer record with this side's ID | The same (RFC 9146 section 6) |
-| Keys out | RFC 8446 exporter; DTLS-SRTP keying material | RFC 5705 exporter; DTLS-SRTP keying material |
+| Moving peers | Followed to a new address once a return routability check (draft-ietf-tls-dtls-rrc) shows it answers, or at once when the application validates addresses | The same (RFC 9146 section 6) |
+| Keys out | RFC 9846 exporter; DTLS-SRTP keying material | RFC 5705 exporter; DTLS-SRTP keying material |
 
 ## Not supported, deliberately
 
 - **0-RTT (early data).** DTLS makes replay of early data easy; it is not offered or accepted.
 - **Session resumption and PSK** and **raw public keys (RFC 7250)**: not yet.
-- **Return routability checks** (draft-ietf-tls-dtls-rrc): a peer's new address is taken on an
-  authenticated, newer record without first checking it answers there.
 - **DTLS 1.0**: deprecated by RFC 8996.
 - **Renegotiation and compression**: never negotiated.
 
@@ -34,7 +32,9 @@ feeds thousands of random and mutated datagrams during and after handshakes):
   malformed, out of place or contradict what came before are dropped and the handshake waits for the
   genuine retransmission; only a well-formed negotiation that fails (no shared version, suite, group,
   profile or application protocol, or a refused certificate) ends it. A handshake that then runs out
-  of time reports the last message it refused.
+  of time reports the last message it refused. A server that exchanges cookies answers such a
+  ClientHello with the alert and goes on waiting until a client has proven its address, because the
+  ClientHello may come from a forged one.
 - **Replay protection moves only on authenticated records.** The window of an epoch advances after a
   record authenticates, never on unprotected ones, so a forged sequence number cannot make genuine
   records look old.
@@ -50,7 +50,7 @@ feeds thousands of random and mutated datagrams during and after handshakes):
 - **DTLS 1.3 post-handshake messages come under the application keys.** Once connected, epoch 2
   carries only retransmissions of the handshake.
 - **DTLS 1.3 keys have a forgery budget.** Past 2^36 records failing to authenticate under one key
-  (RFC 9147 §4.5.3), the connection ends.
+  (RFC 9147 section 4.5.3), the connection ends.
 - **Secrets live as long as they are used.** Handshake traffic secrets are zeroed once both Finished
   messages are done; everything else when the connection is disposed.
 - **A server keeps no state before the cookie.** Both versions answer a ClientHello without a valid
