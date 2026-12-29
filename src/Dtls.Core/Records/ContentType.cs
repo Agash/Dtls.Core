@@ -14,6 +14,6 @@ internal enum ContentType : byte
     // DTLS 1.3 (RFC 9147 section 7).
     Ack = 26,
 
-    // The return routability check's messages (draft-ietf-tls-dtls-rrc), IANA's early allocation.
+    // The return routability check's messages (RFC 9853 section 4).
     ReturnRoutabilityCheck = 27,
 }

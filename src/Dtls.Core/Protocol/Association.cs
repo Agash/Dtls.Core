@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
@@ -18,6 +19,7 @@ internal sealed class Association : IDisposable
 
     private readonly HandshakeContext _context;
     private readonly PathValidation _path;
+    private bool _warnedPeerNotFollowed;
     private HandshakeFlow _handshake;
     private ConnectionSecrets? _secrets;
     private PostHandshake13? _postHandshake;
@@ -103,6 +105,9 @@ internal sealed class Association : IDisposable
                 Math.Min(_context.Flights.Deadline, _handshakeDeadline),
                 Math.Min(_path.Deadline, _context.Acknowledgements.Deadline)
             );
+
+    // The last datagram held a message of the return routability check, which FollowsSender deals with.
+    public bool HoldsPathMessage => _path.HasMessage;
 
     // RFC 9146 section 6: the last datagram held a record that authenticated, carried this side's connection ID, and
     // was newer than any before it, so the peer may be followed to the address it came from.
@@ -301,7 +306,7 @@ internal sealed class Association : IDisposable
         _postHandshake.Authentication.Request();
     }
 
-    // The next datagram for the peer.
+    // The next datagram.
     public bool TryDequeue(out OutgoingDatagram datagram)
     {
         bool any = _context.Writer.Datagrams.TryDequeue(out datagram);
@@ -327,28 +332,49 @@ internal sealed class Association : IDisposable
         }
     }
 
-    // The next datagram that goes back to where the last received one came from.
-    public bool TryDequeueToSender(out OutgoingDatagram datagram)
+    // Whether the peer is to be followed to where the last datagram came from, which is another address than its own
+    // when it has moved. RFC 9146 section 6: a record that authenticated, carried this side's connection ID and was
+    // newer than any before it. It is followed at once when the application validates addresses, and after a return
+    // routability check otherwise; a peer that takes no check is not followed. The sender is null when it is not known,
+    // and is needed only for a record that moves the peer and for a message of the check.
+    public bool FollowsSender(EndPoint? sender, bool moved, bool onFormerPath, int length)
     {
-        bool any = _context.Writer.Datagrams.TryDequeueToSender(out datagram);
-        _datagramsSent += any ? 1 : 0;
-        return any;
-    }
+        bool answers = _path.HasAnswer;
+        bool validated = _path.Arrived(sender, onFormerPath);
+        if (!PeerMayHaveMoved || validated)
+        {
+            return validated;
+        }
 
-    // Checks that the address the last datagram came from receives; false when the peer takes no such check.
-    public bool TryChallengePath()
-    {
-        if (State != AssociationState.Connected || !_context.ConnectionIds.ChecksReturnRoutability)
+        if (
+            moved
+            && _context.Settings.PeerAddressValidation == DtlsPeerAddressValidation.Application
+        )
+        {
+            return true;
+        }
+
+        if (answers || State != AssociationState.Connected || HasShutDown)
         {
             return false;
         }
 
-        _path.Start();
-        return true;
-    }
+        if (!moved)
+        {
+            _path.PeerReturned();
+        }
+        else if (sender is not null && _context.ConnectionIds.ChecksReturnRoutability)
+        {
+            _path.Start(sender, length);
+        }
+        else if (!_warnedPeerNotFollowed)
+        {
+            _warnedPeerNotFollowed = true;
+            Logger.PeerNotFollowed();
+        }
 
-    // Whether the last datagram answered the check: the peer may be followed to where it came from.
-    public bool TakePathValidated() => _path.TakeValidated();
+        return false;
+    }
 
     // Closes this side's writing with close_notify. DTLS 1.3 keeps reading until the peer's close_notify (RFC 9846
     // section 6.1); DTLS 1.2 has no half-close, so there it closes.
@@ -712,6 +738,9 @@ internal sealed class Association : IDisposable
         if (!HasShutDown)
         {
             HasShutDown = true;
+
+            // Nothing follows close_notify (RFC 9846 section 6.1), challenges included.
+            _path.Stop();
             _context.SendAlert(DtlsAlert.CloseNotify, fatal: false);
         }
     }

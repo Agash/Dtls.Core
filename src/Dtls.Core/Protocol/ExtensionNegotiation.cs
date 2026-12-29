@@ -12,10 +12,10 @@ internal sealed class ExtensionNegotiation(HandshakeContext context)
     private bool _peerOfferedReturnRoutabilityCheck;
 
     // The return routability check goes with connection IDs, when this side validates new addresses by it
-    // (draft-ietf-tls-dtls-rrc section 3).
+    // (RFC 9853 section 3).
     private bool UsesReturnRoutabilityCheck =>
         _settings.ConnectionIdLength is not null
-        && _settings.PeerAddressValidation == DtlsPeerAddressValidation.ReturnRoutabilityCheck;
+        && _settings.PeerAddressValidation != DtlsPeerAddressValidation.Application;
 
     // Client: what the ClientHello offers.
     public void Offer(Extensions extensions)

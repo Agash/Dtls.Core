@@ -27,6 +27,7 @@ internal sealed class ConnectionIds(HandshakeContext context, Func<int, byte[]> 
     private bool _requestOutstanding;
     private int _issued;
     private int _requests;
+    private byte[] _remote = [];
 
     // The ID this side asks the peer to put in its records: null when the extension is not used, empty when used
     // without asking for one. It is made when it is first needed, which is after a client has proven its address.
@@ -35,14 +36,14 @@ internal sealed class ConnectionIds(HandshakeContext context, Func<int, byte[]> 
 
     public bool AreAgreed { get; private set; }
 
-    // Whether both sides run the return routability check (draft-ietf-tls-dtls-rrc section 3).
+    // Whether both sides run the return routability check (RFC 9853 section 3).
     public bool ChecksReturnRoutability { get; set; }
 
     // The ID the peer's records carry, empty for none.
     public ReadOnlyMemory<byte> Local { get; private set; }
 
     // The ID this side's records carry, empty for none.
-    public ReadOnlyMemory<byte> Remote { get; private set; }
+    public ReadOnlyMemory<byte> Remote => _remote;
 
     public int Spares => _spares.Count;
 
@@ -57,7 +58,7 @@ internal sealed class ConnectionIds(HandshakeContext context, Func<int, byte[]> 
         byte[] local = Offered!;
         Local = local;
         context.Reader.UseConnectionId(local);
-        UseRemote(remote);
+        Use(remote);
     }
 
     // Gives the peer more IDs: spares, or one to use at once and the rest spares.
@@ -106,14 +107,27 @@ internal sealed class ConnectionIds(HandshakeContext context, Func<int, byte[]> 
     // Switches this side's records to the peer's next spare, as on a new path.
     public bool TryUseNext()
     {
-        if (!_spares.TryDequeue(out byte[]? next))
+        if (TakeSpare() is not { } next)
         {
             return false;
         }
 
-        UseRemote(next);
+        Use(next);
         return true;
     }
+
+    public byte[]? TakeSpare() => _spares.TryDequeue(out byte[]? spare) ? spare : null;
+
+    // The ID this side's records carry from here on.
+    public void Use(byte[] connectionId)
+    {
+        _remote = connectionId;
+        context.Writer.UseConnectionId(connectionId);
+    }
+
+    // Puts another of the peer's IDs in the records written next, until this is called without one.
+    public void WriteWith(byte[]? connectionId) =>
+        context.Writer.UseConnectionId(connectionId ?? _remote);
 
     public void ReceiveNew(byte[] body)
     {
@@ -140,7 +154,7 @@ internal sealed class ConnectionIds(HandshakeContext context, Func<int, byte[]> 
 
         if (usage == UseImmediately)
         {
-            UseRemote(ids[0]);
+            Use(ids[0]);
             ids.RemoveAt(0);
         }
 
@@ -206,12 +220,6 @@ internal sealed class ConnectionIds(HandshakeContext context, Func<int, byte[]> 
             list.End();
             writer.WriteUInt8(immediately ? UseImmediately : UseAsSpare);
         });
-    }
-
-    private void UseRemote(byte[] connectionId)
-    {
-        Remote = connectionId;
-        context.Writer.UseConnectionId(connectionId);
     }
 
     private void RequireManagement()

@@ -21,6 +21,14 @@ public interface IDatagramTransport
     /// </summary>
     EndPoint? RemoteEndPoint => null;
 
+    /// <summary>
+    /// Gets a value indicating whether the datagram most recently returned by <see cref="ReceiveAsync"/> came over a
+    /// path this side has left, for a transport that changes networks on purpose and still hears the old one. The
+    /// peer's question whether the old path is still in use is then answered with no, and the peer follows (RFC 9853
+    /// section 5.2). False by default.
+    /// </summary>
+    bool LastReceivedOnFormerPath => false;
+
     /// <summary>Sends one datagram to the peer.</summary>
     /// <param name="datagram">The datagram; valid only until the returned task completes.</param>
     /// <param name="cancellationToken">Cancels the send.</param>

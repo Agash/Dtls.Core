@@ -81,6 +81,9 @@ internal sealed class RecordWriter(int maximumDatagram) : IDisposable
         return state.IsProtected ? Math.Min(fits, PeerLimit(state)) : fits;
     }
 
+    // The size of a record under the current keys with this much plaintext.
+    public int SizeOf(int plaintext) => Current.Overhead(_connectionId.Length) + plaintext;
+
     // Writes a record into the datagram being built, sending that datagram first when the record does not fit behind
     // what it holds. Returns the record's number.
     public RecordNumber Write(ContentType type, ushort epoch, ReadOnlySpan<byte> payload)

@@ -5,7 +5,7 @@ namespace Dtls.Core.Tests;
 
 // RFC 9146 section 6 over real loopback sockets: the client sits behind a NAT that rebinds to a new port and
 // forgets the old one, so the server's answers reach the client only if the server follows it. The server
-// follows once a return routability check (draft-ietf-tls-dtls-rrc-20) shows the new address answers, or
+// follows once a return routability check (RFC 9853) shows the new address answers, or
 // at once when the application validates addresses itself.
 [TestClass]
 public sealed class PeerAddressUpdateTests(TestContext testContext) : ConnectionTest(testContext)
@@ -13,6 +13,8 @@ public sealed class PeerAddressUpdateTests(TestContext testContext) : Connection
     [TestMethod]
     [DataRow(DtlsProtocols.Dtls12, DtlsPeerAddressValidation.ReturnRoutabilityCheck)]
     [DataRow(DtlsProtocols.Dtls13, DtlsPeerAddressValidation.ReturnRoutabilityCheck)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsPeerAddressValidation.BasicReturnRoutabilityCheck)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsPeerAddressValidation.BasicReturnRoutabilityCheck)]
     [DataRow(DtlsProtocols.Dtls12, DtlsPeerAddressValidation.Application)]
     [DataRow(DtlsProtocols.Dtls13, DtlsPeerAddressValidation.Application)]
     public async Task NatRebinding_ServerFollowsTheClient(
@@ -38,13 +40,12 @@ public sealed class PeerAddressUpdateTests(TestContext testContext) : Connection
         await CarriesAsync(pair.Server, pair.Client);
     }
 
-    // Section 8.1.2 of the RRC draft: an attacker on the path diverts a genuine, newer record and sends
-    // it from an address of its own. The record authenticates and is newer, so the server challenges
-    // that address; the attacker cannot answer, and after T the server is where it was.
+    // RFC 9853 section 8.1.2: an attacker on the path diverts a genuine, newer record and sends it from an address of
+    // its own. The client still answers at its address, so the server stays with it.
     [TestMethod]
     [DataRow(DtlsProtocols.Dtls12)]
     [DataRow(DtlsProtocols.Dtls13)]
-    public async Task DivertedRecord_FromAnAddressThatDoesNotAnswer_IsNotFollowed(
+    public async Task DivertedRecord_WhileTheClientIsAtItsAddress_IsNotFollowed(
         DtlsProtocols version
     )
     {
@@ -63,18 +64,8 @@ public sealed class PeerAddressUpdateTests(TestContext testContext) : Connection
         using Socket attacker = Loopback.Bind();
         _ = await attacker.SendToAsync(await diverted.WaitAsync(Token), path.ServerAddress, Token);
 
-        // The record is delivered, and the server challenges the attacker's address.
         Assert.HasCount(3, await ReceiveAsync(pair.Server));
-        SocketReceiveFromResult challenge = await attacker.ReceiveFromAsync(
-            new byte[64],
-            Loopback.At(0),
-            Token
-        );
-        Assert.IsGreaterThan(0, challenge.ReceivedBytes);
-        Assert.AreEqual(home, path.Server.RemoteEndPoint, "not followed before an answer");
-
-        // Unanswered past T, the binding stays; traffic goes on as before.
-        await Log.WaitForAsync("did not answer the path_challenge", Token);
+        await Log.WaitForAsync("still at its old address", Token);
         await TalkAsync(pair);
         Assert.AreEqual(home, path.Server.RemoteEndPoint);
     }

@@ -419,7 +419,7 @@ public sealed class AssociationTests
         Assert.AreEqual(5, ids.Spares);
     }
 
-    // The return routability check needs connection IDs and both sides (draft-ietf-tls-dtls-rrc section 3).
+    // The return routability check needs connection IDs and both sides (RFC 9853 section 3).
     [TestMethod]
     [DataRow(DtlsProtocols.Dtls12, 8, true, true, true)]
     [DataRow(DtlsProtocols.Dtls13, 8, true, true, true)]

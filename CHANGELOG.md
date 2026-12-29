@@ -2,8 +2,14 @@
 
 ## Unreleased
 
-The public API has grown and nothing in it was renamed or removed. Two defaults changed: clients now offer X25519 first,
-and a certificate whose key usage does not allow signatures is refused.
+The public API has grown and nothing in it was renamed or removed. Four things behave differently:
+
+- Clients offer X25519 first.
+- A certificate whose key usage does not allow signatures is refused.
+- `RequestConnectionIdsAsync` completes when the peer has answered, with the number of spare IDs that came, and needs the
+  peer to be reading. It used to complete once the request was sent.
+- A peer that moves is followed after its old address has been silent for three round trips. Set
+  `PeerAddressValidation` to `BasicReturnRoutabilityCheck` for the check of the new address alone.
 
 ### Added
 
@@ -16,6 +22,9 @@ and a certificate whose key usage does not allow signatures is refused.
 - Raw public keys (RFC 7250), with `AuthenticationKey` and `RemotePublicKeyValidationCallback`.
 - `RequestClientCertificateAsync` asks a DTLS 1.3 client for its certificate during the connection.
 - X25519, and the post-quantum X25519MLKEM768 where .NET provides ML-KEM.
+- The return routability check is the one of RFC 9853, enhanced or basic. Lost challenges are sent again, and a new
+  address gets a spare connection ID.
+- `IDatagramTransport.LastReceivedOnFormerPath`, for a transport that changes networks on purpose.
 - `MaximumApplicationDataSizeChanged` says when the size that fits one datagram changes.
 
 ### Changed
@@ -27,6 +36,8 @@ and a certificate whose key usage does not allow signatures is refused.
 
 ### Fixed
 
+- A peer was followed to wherever the answer of a return routability check came from, so someone who copied the answer
+  and delivered it faster could take the peer's place. Only the address that was asked counts.
 - Data sent the moment a connection was made could overtake the end of the handshake, and the peer dropped it. Datagrams
   now go out in their order.
 - A forged plaintext ACK could make a DTLS 1.3 connection believe that its encrypted messages had arrived.

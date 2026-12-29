@@ -205,12 +205,23 @@ options.ConnectionIdLength = 8;  // ask the peer to put an 8-byte identifier in 
 `LocalConnectionId` and `RemoteConnectionId` show what was agreed. Over a transport that implements
 `IMobileDatagramTransport`, such as a bound `UdpDatagramTransport`, the connection follows the peer to a
 new address when a record arrives from there that carries this side's identifier, authenticates, and is
-newer than every record before it (RFC 9146 section 6), and the address answers a return routability check
-(draft-ietf-tls-dtls-rrc). A replayed, forged or diverted datagram cannot redirect it.
-`PeerAddressValidation` leaves the check to an application that validates addresses itself, as ICE does.
+newer than every record before it (RFC 9146 section 6), and the address passes a return routability check
+(RFC 9853). A replayed, forged or diverted datagram cannot redirect it.
+
+`PeerAddressValidation` says how the address is checked:
+
+| Value | What happens |
+|---|---|
+| `ReturnRoutabilityCheck` (default) | The old address is asked first, and a peer that still answers there stays. The new one is asked once the old one is silent, for three round trips, or says that the peer has left. |
+| `BasicReturnRoutabilityCheck` | Only the new address is asked. The peer is followed sooner, and someone who relays its datagrams faster than they arrive by themselves can take its place. |
+| `Application` | The peer is followed at once, for an application that validates addresses itself, as ICE does. |
+
+A transport that changes networks on purpose and still hears the old one says so with
+`LastReceivedOnFormerPath`, and the peer then follows without waiting.
 
 DTLS 1.3 also changes identifiers during the connection: `IssueConnectionIdsAsync` gives the peer new
-ones, to use at once or keep as spares; `RequestConnectionIdsAsync` asks the peer for spares; and
+ones, to use at once or keep as spares; `RequestConnectionIdsAsync` asks the peer for spares and returns
+how many came; and
 `TryUseNextConnectionId` switches to the next spare, which RFC 9147 asks for on a new path so the two
 paths cannot be linked by their identifier.
 
@@ -290,7 +301,7 @@ does not finish within `HandshakeTimeout` throws `TimeoutException`. Once connec
 | DTLS 1.3 | HelloRetryRequest with cookie, ACKs, KeyUpdate, client authentication after the handshake, record number encryption, NewConnectionId and RequestConnectionId |
 | DTLS 1.2 | extended master secret (required by default), `renegotiation_info`, HelloVerifyRequest cookie |
 | Both | `use_srtp`, ALPN, connection IDs and peer address updates, `record_size_limit`, the keying material exporter |
-| Not implemented | 0-RTT, renegotiation (refused), DTLS 1.0, compression |
+| Not implemented | 0-RTT, renegotiation (refused), DTLS 1.0, compression, Ed25519 (.NET has none) |
 
 ## Interoperability
 

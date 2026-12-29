@@ -20,7 +20,7 @@ public interface IMobileDatagramTransport : IDatagramTransport
 {
     /// <summary>
     /// Gets where the datagram most recently returned by <see cref="IDatagramTransport.ReceiveAsync"/> came from;
-    /// null before the first.
+    /// null before the first. Two values for one address are equal, as with <see cref="IPEndPoint"/>.
     /// </summary>
     EndPoint? LastSender { get; }
 

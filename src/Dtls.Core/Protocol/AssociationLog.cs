@@ -121,9 +121,9 @@ internal static partial class AssociationLog
     [LoggerMessage(
         20,
         LogLevel.Debug,
-        "Records came from a new address; sending it a path_challenge"
+        "Records came from a new address; asking the {Address} one with a path_challenge"
     )]
-    public static partial void PathChallenged(this ILogger logger);
+    public static partial void PathChallenged(this ILogger logger, string address);
 
     [LoggerMessage(21, LogLevel.Debug, "The new address answered the path_challenge")]
     public static partial void PathValidated(this ILogger logger);
@@ -189,4 +189,11 @@ internal static partial class AssociationLog
 
     [LoggerMessage(31, LogLevel.Error, "A handler of MaximumApplicationDataSizeChanged failed")]
     public static partial void SizeHandlerFailed(this ILogger logger, Exception error);
+
+    [LoggerMessage(
+        32,
+        LogLevel.Debug,
+        "The peer is still at its old address; it is not followed to the new one"
+    )]
+    public static partial void PeerStayed(this ILogger logger);
 }

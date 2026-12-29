@@ -1,14 +1,14 @@
 using System.Buffers;
 using System.Globalization;
+using System.Net;
 
 namespace Dtls.Core.Records;
 
-// Packs records into datagrams of at most the path's size, in pooled buffers, and queues them: most for the
-// peer's address, those of a return routability check for where the last datagram came from.
+// Packs records into datagrams of at most the path's size, in pooled buffers, and queues them in the order
+// they are to go out.
 internal sealed class DatagramBuilder(int maximumSize) : IDisposable
 {
-    private readonly Queue<OutgoingDatagram> _toPeer = [];
-    private readonly Queue<OutgoingDatagram> _toSender = [];
+    private readonly Queue<OutgoingDatagram> _ready = [];
     private byte[]? _building;
     private int _length;
 
@@ -47,43 +47,32 @@ internal sealed class DatagramBuilder(int maximumSize) : IDisposable
     public void Commit(int length) => _length += length;
 
     // Ends the datagram being built.
-    public void Flush() => End(_toPeer);
+    public void Flush() => FlushTo(destination: null);
 
-    // Ends the datagram being built as one for where the last received datagram came from.
-    public void FlushToSender() => End(_toSender);
+    // Ends the datagram being built as one for another address than the peer's; null for the peer's.
+    public void FlushTo(EndPoint? destination)
+    {
+        if (_building is { } buffer && _length > 0)
+        {
+            _ready.Enqueue(new OutgoingDatagram(buffer, _length, destination));
+            _building = null;
+            _length = 0;
+        }
+    }
 
-    // The next datagram for the peer; the caller returns its buffer to the pool once sent.
+    // The next datagram; the caller returns its buffer to the pool once sent.
     public bool TryDequeue(out OutgoingDatagram datagram)
     {
         Flush();
-        return _toPeer.TryDequeue(out datagram);
+        return _ready.TryDequeue(out datagram);
     }
-
-    public bool TryDequeueToSender(out OutgoingDatagram datagram) =>
-        _toSender.TryDequeue(out datagram);
 
     public void Dispose()
     {
         Flush();
-        Return(_toPeer);
-        Return(_toSender);
-    }
-
-    private static void Return(Queue<OutgoingDatagram> datagrams)
-    {
-        while (datagrams.TryDequeue(out OutgoingDatagram datagram))
+        while (_ready.TryDequeue(out OutgoingDatagram datagram))
         {
             datagram.Return();
-        }
-    }
-
-    private void End(Queue<OutgoingDatagram> queue)
-    {
-        if (_building is { } buffer && _length > 0)
-        {
-            queue.Enqueue(new OutgoingDatagram(buffer, _length));
-            _building = null;
-            _length = 0;
         }
     }
 }

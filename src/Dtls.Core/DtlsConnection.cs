@@ -67,7 +67,6 @@ public sealed class DtlsConnection : IAsyncDisposable
 
     private readonly Channel<ReceivedRecord> _received;
     private readonly List<Range> _applicationData = [];
-    private bool _warnedPeerNotFollowed;
 
     // Waits for the client's answer to RequestClientCertificateAsync; null when none is due.
     private TaskCompletionSource<bool>? _clientCertificate;
@@ -687,12 +686,11 @@ public sealed class DtlsConnection : IAsyncDisposable
             {
                 int length = await _transport.ReceiveAsync(buffer, stop).ConfigureAwait(false);
                 bool open;
-                EndPoint? sender;
                 lock (_lock)
                 {
                     _applicationData.Clear();
                     _association.Receive(buffer.AsSpan(0, length), _applicationData);
-                    sender = FollowPeer();
+                    FollowPeer(length);
                     foreach (Range range in _applicationData)
                     {
                         var record = ReceivedRecord.Copy(buffer.AsSpan(range));
@@ -709,7 +707,6 @@ public sealed class DtlsConnection : IAsyncDisposable
                                 or AssociationState.Connected;
                 }
 
-                await ReplyToSenderAsync(sender, stop).ConfigureAwait(false);
                 await FlushAsync(stop).ConfigureAwait(false);
                 if (!open)
                 {
@@ -737,84 +734,25 @@ public sealed class DtlsConnection : IAsyncDisposable
         }
     }
 
-    // RFC 9146 section 6: a record that authenticated, carried this side's CID and was newer than any
-    // before it came from a new address. The peer is followed there at once when the application
-    // validates addresses, and after a return routability check otherwise; a peer that takes no check
-    // is not followed. Returns where the datagram came from, for the check's messages. Runs under the
-    // lock, right after the receive that returned the datagram.
-    private EndPoint? FollowPeer()
+    // Follows the peer to a new address when the association says so. Runs under the lock, right after the receive that
+    // returned the datagram; asking the transport where that came from allocates, so it is asked only when it matters.
+    private void FollowPeer(int length)
     {
-        if (_transport is not IMobileDatagramTransport mobile)
+        bool holdsMessage = _association.HoldsPathMessage;
+        if (!holdsMessage && !_association.PeerMayHaveMoved)
         {
-            return null;
+            return;
         }
 
-        if (_association.PeerMayHaveMoved && mobile.LastSenderMoved)
+        var mobile = _transport as IMobileDatagramTransport;
+        bool moved = mobile is { LastSenderMoved: true };
+        EndPoint? sender = moved || holdsMessage ? mobile?.LastSender : null;
+        if (
+            _association.FollowsSender(sender, moved, _transport.LastReceivedOnFormerPath, length)
+            && mobile?.FollowLastSender() is true
+        )
         {
-            if (_settings.PeerAddressValidation == DtlsPeerAddressValidation.Application)
-            {
-                Follow(mobile);
-            }
-            else if (!_association.TryChallengePath() && !_warnedPeerNotFollowed)
-            {
-                _warnedPeerNotFollowed = true;
-                _logger.PeerNotFollowed();
-            }
-        }
-
-        if (_association.TakePathValidated())
-        {
-            Follow(mobile);
-        }
-
-        return mobile.LastSender;
-
-        void Follow(IMobileDatagramTransport mobile)
-        {
-            if (mobile.FollowLastSender())
-            {
-                _logger.PeerMoved(mobile.LastSender?.ToString() ?? mobile.GetType().Name);
-            }
-        }
-    }
-
-    // Sends the return routability check's messages to where the datagram that called for them came from
-    // (draft-ietf-tls-dtls-rrc section 5.4), before the next receive moves that on.
-    private async ValueTask ReplyToSenderAsync(
-        EndPoint? sender,
-        CancellationToken cancellationToken
-    )
-    {
-        while (true)
-        {
-            OutgoingDatagram datagram;
-            lock (_lock)
-            {
-                if (_disposed || !_association.TryDequeueToSender(out datagram))
-                {
-                    return;
-                }
-            }
-
-            try
-            {
-                if (sender is not null && _transport is IMobileDatagramTransport mobile)
-                {
-                    await mobile
-                        .SendToAsync(datagram.Memory, sender, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    await _transport
-                        .SendAsync(datagram.Memory, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-            }
-            finally
-            {
-                datagram.Return();
-            }
+            _logger.PeerMoved(sender?.ToString() ?? mobile.GetType().Name);
         }
     }
 
@@ -878,9 +816,21 @@ public sealed class DtlsConnection : IAsyncDisposable
 
             try
             {
-                await _transport
-                    .SendAsync(datagram.Memory, cancellationToken)
-                    .ConfigureAwait(false);
+                if (
+                    datagram.Destination is { } destination
+                    && _transport is IMobileDatagramTransport mobile
+                )
+                {
+                    await mobile
+                        .SendToAsync(datagram.Memory, destination, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await _transport
+                        .SendAsync(datagram.Memory, cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
             catch (SocketException error) when (error.SocketErrorCode == SocketError.MessageSize)
             {

@@ -20,6 +20,8 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
     private Flight? _last;
     private Action? _acknowledged;
     private int _timeouts;
+    private long _sentAt;
+    private bool _sentAgain;
 
     // The largest datagram a flight is sent in, once full ones went unanswered. Only flights keep to it: a datagram
     // that was merely lost says nothing about the path the application's data takes.
@@ -32,6 +34,10 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
     public TimeSpan Timeout { get; private set; } = settings.InitialRetransmissionTimeout;
 
     public long Retransmissions { get; private set; }
+
+    // The shortest time a flight sent once took to be answered; null while none has been. One sent again tells nothing,
+    // as its answer may be to either (RFC 6298 section 3).
+    public TimeSpan? RoundTrip { get; private set; }
 
     // When the flight that is out is sent again; long.MaxValue when none is.
     public long Deadline { get; private set; } = long.MaxValue;
@@ -69,6 +75,8 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
         _last = flight;
         _acknowledged = null;
         _timeouts = 0;
+        _sentAt = settings.TimeProvider.GetTimestamp();
+        _sentAgain = false;
         Transmit(flight);
         Timeout = settings.InitialRetransmissionTimeout;
         Deadline = expectsAnswer ? In(Timeout) : long.MaxValue;
@@ -104,6 +112,12 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
     // The peer's next flight answers this one (RFC 9147 section 7.1).
     public void Answered()
     {
+        if (IsWaiting && !_sentAgain)
+        {
+            TimeSpan took = settings.TimeProvider.GetElapsedTime(_sentAt);
+            RoundTrip = RoundTrip is { } shortest && shortest < took ? shortest : took;
+        }
+
         Deadline = long.MaxValue;
         Action? then = _acknowledged;
         _acknowledged = null;
@@ -148,6 +162,7 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
             return;
         }
 
+        _sentAgain = true;
         Retransmissions++;
         DtlsMetrics.Retransmissions.Add(1);
         Transmit(flight);
