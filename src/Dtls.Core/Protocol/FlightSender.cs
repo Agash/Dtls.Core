@@ -36,7 +36,8 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
     // When the flight that is out is sent again; long.MaxValue when none is.
     public long Deadline { get; private set; } = long.MaxValue;
 
-    private bool IsWaiting => Deadline != long.MaxValue;
+    // A flight is out that has not been answered.
+    public bool IsWaiting => Deadline != long.MaxValue;
 
     public HandshakeMessage Message(HandshakeType type, Action<WireWriter> encode)
     {
@@ -101,7 +102,14 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
     }
 
     // The peer's next flight answers this one (RFC 9147 section 7.1).
-    public void Answered() => Deadline = long.MaxValue;
+    public void Answered()
+    {
+        Deadline = long.MaxValue;
+        Action? then = _acknowledged;
+        _acknowledged = null;
+        then?.Invoke();
+        SendWaiting();
+    }
 
     // The peer acknowledged records (RFC 9147 section 7.2): what they carried is not sent again, and what is still
     // missing goes at once.
@@ -120,10 +128,6 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
         }
 
         Answered();
-        Action? then = _acknowledged;
-        _acknowledged = null;
-        then?.Invoke();
-        SendWaiting();
     }
 
     // The path refused a datagram as too large, and the size has been lowered: the flight that is out goes again in

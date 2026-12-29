@@ -54,7 +54,7 @@ internal sealed class ClientHandshake12 : Handshake12
                     throw DtlsException.HandshakeFailure("the server sent no certificate");
                 }
 
-                Context.AcceptCertificate(certificate.Type, certificate.Chain);
+                Negotiated.Peer = Context.Identify(certificate.Type, certificate.Chain);
                 Transcript.Add(message);
                 Step = HandshakeStep.ServerKeyExchange;
                 break;

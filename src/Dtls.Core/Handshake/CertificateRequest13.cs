@@ -1,3 +1,4 @@
+using Dtls.Core.Crypto;
 using Dtls.Core.Wire;
 
 namespace Dtls.Core.Handshake;
@@ -6,6 +7,15 @@ namespace Dtls.Core.Handshake;
 // them.
 internal sealed record CertificateRequest13(byte[] Context, Extensions Extensions)
 {
+    public static CertificateRequest13 Create(byte[] context) =>
+        new(
+            context,
+            new Extensions().Add(
+                ExtensionType.SignatureAlgorithms,
+                HelloExtensions.SignatureAlgorithms(Signatures.Accepted13)
+            )
+        );
+
     public static CertificateRequest13 Decode(ReadOnlySpan<byte> body)
     {
         WireReader reader = new(body);

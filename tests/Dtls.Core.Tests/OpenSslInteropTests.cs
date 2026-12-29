@@ -278,6 +278,66 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         await AssertSameKeysAsync(connection, client);
     }
 
+    // s_server asks for the certificate when it reads a c, and s_client answers with -enable_pha.
+    [TestMethod]
+    [OSCondition(OperatingSystems.Linux | OperatingSystems.OSX)]
+    public async Task Connect_ToOpenSslServer_AnswersWithItsCertificateLater()
+    {
+        using CertificatePair certificates = new();
+        using PemFiles pem = await PemFiles.WriteAsync(certificates.Server, Token);
+        int port = Loopback.FreePort();
+        using PeerProcess server = await StartAsync(
+            DtlsProtocols.Dtls13,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"s_server -accept 127.0.0.1:{port} -cert {pem.Certificate} -key {pem.Key} -verify 1"
+            )
+        );
+        await server.WaitForAsync("ACCEPT", Token);
+
+        using var transport = UdpDatagramTransport.Connect(Loopback.At(port));
+        DtlsClientConnectionOptions options = certificates.ClientOptions();
+        options.SrtpProtectionProfiles = [];
+        options.AllowPostHandshakeAuthentication = true;
+        options.ClientAuthenticationOptions.ClientCertificates = [certificates.Client];
+        await using DtlsConnection connection = await ConnectAsync(transport, options);
+        await SendTextAsync(connection, "before\n");
+        await server.WaitForAsync("before", Token);
+
+        await server.WriteLineAsync("c", Token);
+        await server.WaitForAsync("depth=0", Token);
+
+        await SendTextAsync(connection, "after\n");
+        await server.WaitForAsync("after", Token);
+    }
+
+    [TestMethod]
+    public async Task Accept_FromOpenSslClient_AsksForItsCertificateLater()
+    {
+        using CertificatePair certificates = new();
+        using PemFiles pem = await PemFiles.WriteAsync(certificates.Client, Token);
+        using ListeningTransport transport = new();
+        using PeerProcess client = await StartAsync(
+            DtlsProtocols.Dtls13,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"s_client -connect 127.0.0.1:{transport.Port} -cert {pem.Certificate} -key {pem.Key} -enable_pha"
+            )
+        );
+        DtlsServerConnectionOptions options = certificates.ServerOptions();
+        options.SrtpProtectionProfiles = [];
+        options.ServerAuthenticationOptions.ClientCertificateRequired = false;
+        await using DtlsConnection connection = await AcceptAsync(transport, options);
+        Assert.IsNull(connection.RemoteCertificate);
+
+        Assert.IsTrue(await connection.RequestClientCertificateAsync(Token));
+
+        Assert.IsNotNull(connection.RemoteCertificate);
+        Assert.AreEqual(certificates.Client.Thumbprint, connection.RemoteCertificate.Thumbprint);
+        await SendTextAsync(connection, "to-openssl\n");
+        await client.WaitForAsync("to-openssl", Token);
+    }
+
     // The second connection resumes the session of the first (RFC 5077).
     [TestMethod]
     [OSCondition(OperatingSystems.Linux | OperatingSystems.OSX)]
@@ -309,6 +369,10 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
             string text = string.Create(CultureInfo.InvariantCulture, $"from-dtls-{i}");
             await SendTextAsync(connection, text + "\n");
             await server.WaitForAsync(text, Token);
+
+            // DTLS 1.3 tickets come after the handshake, and before this answer.
+            await server.WriteLineAsync("to-dtls", Token);
+            Assert.StartsWith("to-dtls", await ReceiveTextAsync(connection));
         }
     }
 

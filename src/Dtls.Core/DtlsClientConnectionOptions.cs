@@ -38,6 +38,14 @@ public sealed class DtlsClientConnectionOptions : DtlsConnectionOptions
     /// </summary>
     public bool SendPostQuantumKeyShare { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether a DTLS 1.3 server may ask for the client's certificate later in the
+    /// connection (<see cref="DtlsConnection.RequestClientCertificateAsync"/>). The client answers with the certificate
+    /// of its authentication options, or that it has none. False by default: a server that asks anyway ends the
+    /// connection.
+    /// </summary>
+    public bool AllowPostHandshakeAuthentication { get; set; }
+
     internal void Validate()
     {
         ValidateCommon();

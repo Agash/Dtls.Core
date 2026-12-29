@@ -158,6 +158,11 @@ internal sealed class ClientStart : HandshakeFlow
                 );
         }
 
+        if (Settings.Allows13 && Settings.AllowPostHandshakeAuthentication)
+        {
+            _ = extensions.Add(ExtensionType.PostHandshakeAuthentication, []);
+        }
+
         return extensions;
     }
 

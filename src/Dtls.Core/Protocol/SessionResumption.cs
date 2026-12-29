@@ -52,7 +52,7 @@ internal sealed class SessionResumption(HandshakeContext context)
         context.Negotiated.IsResumed = true;
         if (!session.PeerChain.IsEmpty)
         {
-            context.AcceptCertificate(session.PeerType, session.PeerChain);
+            context.Negotiated.Peer = context.Identify(session.PeerType, session.PeerChain);
         }
     }
 
@@ -109,8 +109,8 @@ internal sealed class SessionResumption(HandshakeContext context)
             context.Negotiated.Version,
             context.Negotiated.CipherSuite.Suite,
             secret,
-            context.Negotiated.RemoteCertificateType,
-            context.Negotiated.RemoteChain,
+            context.Negotiated.Peer?.Type ?? CertificateType.X509,
+            context.Negotiated.Peer?.Chain ?? [],
             _authenticated ?? now
         );
 }

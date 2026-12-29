@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Security.Cryptography;
 using Dtls.Core.Crypto;
 using Dtls.Core.Handshake;
@@ -38,7 +37,7 @@ internal sealed class ClientHandshake13 : Handshake13
                 break;
             case (HandshakeStep.EncryptedExtensions, HandshakeType.EncryptedExtensions):
                 ReceiveEncryptedExtensions(EncryptedExtensions.Decode(message.Body).Extensions);
-                Record(message);
+                Messages.Record(message);
                 Step = _psk is null
                     ? HandshakeStep.CertificateRequestOrCertificate
                     : HandshakeStep.Finished;
@@ -46,19 +45,19 @@ internal sealed class ClientHandshake13 : Handshake13
             case (HandshakeStep.CertificateRequestOrCertificate, HandshakeType.CertificateRequest)
                 when _certificateRequest is null:
                 _certificateRequest = CertificateRequest13.Decode(message.Body);
-                Record(message);
+                Messages.Record(message);
                 break;
             case (HandshakeStep.CertificateRequestOrCertificate, HandshakeType.Certificate):
                 ReceiveCertificate(message, missing: DtlsAlert.DecodeError);
                 Step = HandshakeStep.ServerCertificateVerify;
                 break;
             case (HandshakeStep.ServerCertificateVerify, HandshakeType.CertificateVerify):
-                ReceiveCertificateVerify(message);
+                Messages.ReceiveCertificateVerify(message);
                 Step = HandshakeStep.Finished;
                 break;
             case (HandshakeStep.Finished, HandshakeType.Finished):
                 ReceiveFinished(message);
-                Secrets.DeriveApplicationSecrets(TranscriptHash());
+                Secrets.DeriveApplicationSecrets(Messages.Hash());
                 SendFinishedFlight();
                 Secrets.InstallApplicationWriteKeys();
                 Complete();
@@ -107,8 +106,8 @@ internal sealed class ClientHandshake13 : Handshake13
 
         Context.PeerRandom = hello.Random;
         Context.Extensions.AcceptConnectionIds(hello.Extensions);
-        Record(message);
-        Secrets.DeriveHandshakeSecrets(shared, TranscriptHash());
+        Messages.Record(message);
+        Secrets.DeriveHandshakeSecrets(shared, Messages.Hash());
         CryptographicOperations.ZeroMemory(shared);
     }
 
@@ -146,31 +145,10 @@ internal sealed class ClientHandshake13 : Handshake13
         Flight flight = new();
         if (_certificateRequest is { } request)
         {
-            ImmutableArray<SignatureScheme> schemes = SignatureSchemes(request.Extensions);
-            LocalCredential? credential = Context.Certificates.Local;
-            if (credential is not null && !schemes.Any(s => Signatures.CanSign13(credential, s)))
-            {
-                Context.Logger.ClientCertificateUnusable();
-                credential = null;
-            }
-
-            Add(
-                flight,
-                Context.Flights.Message(
-                    HandshakeType.Certificate,
-                    new Certificate13(request.Context, credential?.Chain ?? []).Encode
-                )
-            );
-            if (credential is not null)
-            {
-                Add(
-                    flight,
-                    CertificateVerify(credential, Signatures.Choose13(credential, schemes))
-                );
-            }
+            Messages.AddAnswer(flight, Epochs13.Handshake, request);
         }
 
-        Add(flight, Finished());
+        AddFinished(flight);
         Context.SendFlight(flight);
     }
 }

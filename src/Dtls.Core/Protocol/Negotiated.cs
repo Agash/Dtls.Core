@@ -1,8 +1,6 @@
-using System.Collections.Immutable;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Dtls.Core.Crypto;
-using Dtls.Core.Handshake;
 
 namespace Dtls.Core.Protocol;
 
@@ -25,18 +23,11 @@ internal sealed class Negotiated : IDisposable
     // The peer was authenticated in an earlier handshake, whose session this one resumed.
     public bool IsResumed { get; set; }
 
-    public CertificateType RemoteCertificateType { get; set; }
+    // The client answers certificate requests after a DTLS 1.3 handshake (RFC 9846 section 4.3.6).
+    public bool PostHandshakeAuthentication { get; set; }
 
-    // The peer's certificate and those above it, or its raw public key, as they were sent.
-    public ImmutableArray<byte[]> RemoteChain { get; set; } = [];
-
-    // The identity of the pre-shared key that authenticated both sides; null when certificates did.
-    public ReadOnlyMemory<byte>? PreSharedKeyIdentity { get; set; }
-
-    // The key the peer signs with, its certificate's or a raw one.
-    public PublicKey? RemoteKey { get; set; }
-
-    public X509Certificate2? RemoteCertificate
+    // Null when a pre-shared key authenticated the peer, and for a client without a certificate.
+    public PeerIdentity? Peer
     {
         get;
         set
@@ -46,7 +37,14 @@ internal sealed class Negotiated : IDisposable
         }
     }
 
+    public X509Certificate2? RemoteCertificate => Peer?.Certificate;
+
+    public PublicKey? RemoteKey => Peer?.Key;
+
+    // The identity of the pre-shared key that authenticated both sides; null when certificates did.
+    public ReadOnlyMemory<byte>? PreSharedKeyIdentity { get; set; }
+
     public bool Is13 => Version == DtlsProtocols.Dtls13;
 
-    public void Dispose() => RemoteCertificate = null;
+    public void Dispose() => Peer = null;
 }

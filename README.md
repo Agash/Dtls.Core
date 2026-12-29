@@ -112,6 +112,22 @@ does not take raw keys. With the callback set, a certificate is accepted only wh
 how to validate it (`RemoteCertificateValidationCallback` or `CertificateChainPolicy`).
 `DtlsConnection.RemotePublicKey` is the key the peer proved to hold.
 
+## Asking for the client's certificate later
+
+A DTLS 1.3 server can ask for the client's certificate during the connection, when the client reaches for
+something that needs one. The client has to allow it:
+
+```csharp
+DtlsClientConnectionOptions client = new() { AllowPostHandshakeAuthentication = true };
+
+// On the server, at any time:
+bool authenticated = await connection.RequestClientCertificateAsync(cancellationToken);
+```
+
+It returns false when the client has none to give; a certificate that does not validate ends the connection.
+`RemoteCertificate` is the client's certificate from then on. A session that is resumed later does not carry it, so
+ask again.
+
 ## Resuming sessions
 
 A client that connects to the same server again can resume its session: the handshake is shorter and carries
@@ -241,7 +257,7 @@ does not finish within `HandshakeTimeout` throws `TimeoutException`. Once connec
 | Pre-shared keys | DTLS 1.3 with an ephemeral key exchange, or alone with `UsePreSharedKeyAlone`; DTLS 1.2 `TLS_ECDHE_PSK_WITH_` AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 and AES-128-CCM (RFC 8442, RFC 7905), and when named AES-128-CCM-8 and the `TLS_PSK_WITH_` suites with AES-GCM, AES-CCM, AES-CCM-8 and ChaCha20-Poly1305 (RFC 5487, RFC 6655) |
 | Groups | X25519, P-256, P-384; in DTLS 1.3 also the post-quantum X25519MLKEM768 (RFC 10024) where .NET provides `MLKem`. A client names it and a server asks for it along with its cookie; `SendPostQuantumKeyShare` sends the 1216-byte share at once |
 | Signatures | ECDSA with SHA-256 and SHA-384, RSA-PSS, RSA PKCS #1 (DTLS 1.2) |
-| DTLS 1.3 | HelloRetryRequest with cookie, ACKs, KeyUpdate, record number encryption, NewConnectionId and RequestConnectionId |
+| DTLS 1.3 | HelloRetryRequest with cookie, ACKs, KeyUpdate, client authentication after the handshake, record number encryption, NewConnectionId and RequestConnectionId |
 | DTLS 1.2 | extended master secret (required by default), `renegotiation_info`, HelloVerifyRequest cookie |
 | Both | `use_srtp`, ALPN, connection IDs and peer address updates, `record_size_limit`, the keying material exporter |
 | Not implemented | 0-RTT, renegotiation (refused), DTLS 1.0, compression |
@@ -253,8 +269,8 @@ implementations, in both roles where the peer has them:
 
 | Peer | Versions | Dtls.Core as client | Dtls.Core as server | DTLS-SRTP |
 | --- | --- | --- | --- | --- |
-| wolfSSL 5.9 (Linux) | 1.3, 1.2, and either; connection IDs, pre-shared keys and resumption in both | yes | yes | yes |
-| OpenSSL (Linux, macOS; as a client also Windows) | 1.2, and 1.3 from OpenSSL 4 on; pre-shared keys, raw public keys and resumption in both | yes | yes | yes |
+| wolfSSL 5.9 (Linux) | 1.3, 1.2, and either; connection IDs, pre-shared keys and resumption in both; the client's certificate after the handshake | yes | yes | yes |
+| OpenSSL (Linux, macOS; as a client also Windows) | 1.2, and 1.3 from OpenSSL 4 on; pre-shared keys, raw public keys and resumption in both; the client's certificate after the handshake | yes | yes | yes |
 | Schannel (Windows) | 1.2 | yes | yes | yes |
 | Network.framework (macOS) | 1.2 | yes | yes | not in its API |
 | LibreSSL (macOS) | 1.2 | | yes, with `RequireExtendedMasterSecret` off | yes |

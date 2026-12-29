@@ -41,6 +41,9 @@ internal sealed class ServerHandshake13(
             Context.Certificates.SelectRemote(hello.Extensions);
         }
 
+        Negotiated.PostHandshakeAuthentication = hello.Extensions.Contains(
+            ExtensionType.PostHandshakeAuthentication
+        );
         _takesTicket = TakesTicket(hello.Extensions);
         Context.PeerRandom = hello.Random;
         SendServerFlight(hello, group, clientShare);
@@ -56,7 +59,7 @@ internal sealed class ServerHandshake13(
                 Step = HandshakeStep.ClientCertificateVerify;
                 break;
             case (HandshakeStep.ClientCertificateVerify, HandshakeType.CertificateVerify):
-                ReceiveCertificateVerify(message);
+                Messages.ReceiveCertificateVerify(message);
                 Step = HandshakeStep.Finished;
                 break;
             case (HandshakeStep.Finished, HandshakeType.Finished):
@@ -136,8 +139,8 @@ internal sealed class ServerHandshake13(
                 extensions
             ).Encode
         );
-        Record(serverHello);
-        Secrets.DeriveHandshakeSecrets(shared, TranscriptHash());
+        Messages.Record(serverHello);
+        Secrets.DeriveHandshakeSecrets(shared, Messages.Hash());
         CryptographicOperations.ZeroMemory(shared);
 
         Flight flight = new();
@@ -154,41 +157,28 @@ internal sealed class ServerHandshake13(
         );
         if (RequestsCertificate)
         {
-            Extensions requested = new Extensions().Add(
-                ExtensionType.SignatureAlgorithms,
-                HelloExtensions.SignatureAlgorithms(Signatures.Accepted13)
-            );
             Add(
                 flight,
                 Context.Flights.Message(
                     HandshakeType.CertificateRequest,
-                    new CertificateRequest13([], requested).Encode
+                    CertificateRequest13.Create([]).Encode
                 )
             );
         }
 
         if (selected is null)
         {
-            // ! A handshake without a pre-shared key starts only with a certificate.
-            LocalCredential credential = Context.Certificates.Local!;
-            Add(
+            Messages.AddCertificate(
                 flight,
-                Context.Flights.Message(
-                    HandshakeType.Certificate,
-                    new Certificate13([], credential.Chain).Encode
-                )
-            );
-            Add(
-                flight,
-                CertificateVerify(
-                    credential,
-                    Signatures.Choose13(credential, SignatureSchemes(hello.Extensions))
-                )
+                Epochs13.Handshake,
+                requestContext: [],
+                Context.Certificates.Local,
+                Authentication13.SignatureSchemes(hello.Extensions)
             );
         }
 
-        Add(flight, Finished());
-        Secrets.DeriveApplicationSecrets(TranscriptHash());
+        AddFinished(flight);
+        Secrets.DeriveApplicationSecrets(Messages.Hash());
         Secrets.InstallApplicationWriteKeys();
         Context.SendFlight(flight);
     }

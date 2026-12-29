@@ -29,6 +29,9 @@ internal sealed class Association : IDisposable
     // The last unauthenticated message refused, reported if the handshake then runs out of time.
     private DtlsException? _refused;
 
+    // The latest handshake record of the datagram being read that this side's own flight has not answered.
+    private RecordNumber? _unacknowledged;
+
     private long _datagramsSent;
     private long _datagramsReceived;
     private long _applicationSent;
@@ -58,6 +61,12 @@ internal sealed class Association : IDisposable
     public bool HasShutDown { get; private set; }
 
     public Negotiated Negotiated => _context.Negotiated;
+
+    // The client's answer to RequestClientCertificate: whether it authenticated, null while there is none.
+    public bool? ClientAuthenticated =>
+        _postHandshake is { Authentication: { IsRequesting: false } authentication }
+            ? authentication.HasAuthenticated
+            : null;
 
     public ConnectionIds ConnectionIds => _context.ConnectionIds;
 
@@ -158,6 +167,7 @@ internal sealed class Association : IDisposable
                 return;
             }
 
+            AcknowledgeDatagram();
             _postHandshake?.AskForNewKeysNearIntegrityLimit();
             if (_context.Reassembler.TakePreviousFlightRetransmitted())
             {
@@ -261,6 +271,25 @@ internal sealed class Association : IDisposable
         }
 
         _postHandshake.UpdateKeys(requestUpdate: true);
+    }
+
+    // A DTLS 1.3 server asks the client for its certificate.
+    public void RequestClientCertificate()
+    {
+        if (
+            State != AssociationState.Connected
+            || HasShutDown
+            || _context.Role != DtlsRole.Server
+            || _postHandshake is null
+            || !Negotiated.PostHandshakeAuthentication
+        )
+        {
+            throw new InvalidOperationException(
+                "Only a DTLS 1.3 server can ask for the client's certificate after the handshake, and only a client that allows it."
+            );
+        }
+
+        _postHandshake.Authentication.Request();
     }
 
     // The next datagram for the peer.
@@ -431,11 +460,14 @@ internal sealed class Association : IDisposable
             used |= _context.Reassembler.Add(fragment, authenticated: encrypted);
         }
 
+        // Null while the record has completed no message.
+        bool? answered = null;
         while (_context.Reassembler.TryDequeue(out HandshakeMessage message))
         {
             if (_postHandshake is not null)
             {
-                _postHandshake.Receive(message);
+                bool atOnce = _postHandshake.Receive(message);
+                answered = answered is not false && atOnce;
             }
             else if (State == AssociationState.Handshaking)
             {
@@ -445,7 +477,11 @@ internal sealed class Association : IDisposable
 
         if (used && encrypted && Negotiated.Is13)
         {
-            Acknowledge(number);
+            _context.Acknowledgements.Add(number);
+            if (answered is not true && number.Epoch >= (_unacknowledged?.Epoch ?? 0))
+            {
+                _unacknowledged = number;
+            }
         }
     }
 
@@ -522,7 +558,7 @@ internal sealed class Association : IDisposable
         State = AssociationState.Connected;
         _secrets = secrets;
         _postHandshake = secrets is Secrets13 secrets13
-            ? new PostHandshake13(_context, secrets13)
+            ? new PostHandshake13(_context, secrets13, ((Handshake13)_handshake).Transcript)
             : null;
         _handshakeDeadline = long.MaxValue;
         _handshakeDuration = RecordHandshake("connected");
@@ -542,11 +578,16 @@ internal sealed class Association : IDisposable
         );
     }
 
-    // A DTLS 1.3 handshake record was processed. What has no other answer is acknowledged at once: the client's last
-    // flight and the messages after the handshake (RFC 9147 section 7.1).
-    private void Acknowledge(RecordNumber number)
+    // A datagram with DTLS 1.3 handshake records was processed. What has no other answer is acknowledged at once, in one
+    // ACK: the client's last flight and the messages after the handshake (RFC 9147 section 7.1).
+    private void AcknowledgeDatagram()
     {
-        _context.Acknowledgements.Add(number);
+        if (_unacknowledged is not { } number)
+        {
+            return;
+        }
+
+        _unacknowledged = null;
         if (State == AssociationState.Handshaking)
         {
             _context.Acknowledgements.AcknowledgeDisruption(_context.Flights.Timeout);

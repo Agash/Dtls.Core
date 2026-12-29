@@ -3,8 +3,12 @@ using Dtls.Core.Handshake;
 namespace Dtls.Core.Protocol;
 
 // The handshake messages of a connected DTLS 1.3 association: KeyUpdate (RFC 9147 section 8), connection ID management
-// (section 9) and the server's NewSessionTicket.
-internal sealed class PostHandshake13(HandshakeContext context, Secrets13 secrets) : IDisposable
+// (section 9), the server's NewSessionTicket, and client authentication.
+internal sealed class PostHandshake13(
+    HandshakeContext context,
+    Secrets13 secrets,
+    Transcript handshake
+) : IDisposable
 {
     private const byte UpdateNotRequested = 0;
     private const byte UpdateRequested = 1;
@@ -18,7 +22,10 @@ internal sealed class PostHandshake13(HandshakeContext context, Secrets13 secret
     // New write keys are on the way: a KeyUpdate is out, or waits to go.
     public bool IsUpdatingKeys { get; private set; }
 
-    public void Receive(HandshakeMessage message)
+    public PostHandshakeAuthentication Authentication { get; } = new(context, secrets, handshake);
+
+    // Returns whether this side has answered the message already, which then needs no acknowledgement.
+    public bool Receive(HandshakeMessage message)
     {
         switch (message.Type)
         {
@@ -34,9 +41,18 @@ internal sealed class PostHandshake13(HandshakeContext context, Secrets13 secret
             case HandshakeType.NewSessionTicket when context.Role == DtlsRole.Client:
                 ReceiveTicket(message.Body);
                 break;
+            case HandshakeType.CertificateRequest when context.Role == DtlsRole.Client:
+                return Authentication.ReceiveRequest(message);
+            case HandshakeType.Certificate
+            or HandshakeType.CertificateVerify
+            or HandshakeType.Finished when context.Role == DtlsRole.Server:
+                Authentication.ReceiveAnswer(message);
+                break;
             default:
                 throw DtlsException.Unexpected($"{message.Type} after the handshake");
         }
+
+        return false;
     }
 
     // Moves this side to new write keys, which are used once the peer has acknowledged the KeyUpdate; it may ask the
@@ -72,7 +88,11 @@ internal sealed class PostHandshake13(HandshakeContext context, Secrets13 secret
         }
     }
 
-    public void Dispose() => secrets.Dispose();
+    public void Dispose()
+    {
+        Authentication.Dispose();
+        secrets.Dispose();
+    }
 
     // A client that does not resume ignores tickets, and one of no lifetime is discarded (RFC 9846 section 4.7.1).
     private void ReceiveTicket(byte[] body)

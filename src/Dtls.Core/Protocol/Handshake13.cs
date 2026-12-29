@@ -1,5 +1,3 @@
-using System.Collections.Immutable;
-using System.Security.Cryptography;
 using Dtls.Core.Crypto;
 using Dtls.Core.Handshake;
 
@@ -18,7 +16,7 @@ internal abstract class Handshake13 : HandshakeFlow
     )
         : base(context)
     {
-        Transcript = transcript;
+        Messages = new Authentication13(context, transcript);
         Negotiated.CipherSuite = suite;
         Negotiated.PreSharedKeyIdentity = psk is { Session: null }
             ? psk.Identity
@@ -28,80 +26,47 @@ internal abstract class Handshake13 : HandshakeFlow
 
     public override HandshakePosition Position
     {
-        get => new(Step, Transcript.Length);
+        get => new(Step, Messages.Transcript.Length);
         set
         {
             Step = value.Step;
-            Transcript.Truncate(value.TranscriptLength);
+            Messages.Transcript.Truncate(value.TranscriptLength);
         }
     }
 
+    // The handshake's messages, which authentication after it goes on from.
+    public Transcript Transcript => Messages.Transcript;
+
     protected HandshakeStep Step { get; set; }
 
-    protected Transcript Transcript { get; }
+    protected Authentication13 Messages { get; }
 
     protected Secrets13 Secrets { get; }
 
     public override void Dispose()
     {
-        Transcript.Dispose();
+        Messages.Dispose();
         if (Result is null)
         {
             Secrets.Dispose();
         }
     }
 
-    protected static ImmutableArray<SignatureScheme> SignatureSchemes(Extensions extensions) =>
-        extensions.TryGet(ExtensionType.SignatureAlgorithms, out ReadOnlySpan<byte> schemes)
-            ? [.. HelloExtensions.ReadSignatureAlgorithms(schemes)]
-            : throw new DtlsException(
-                DtlsAlert.MissingExtension,
-                isRemote: false,
-                "The peer's message has no signature_algorithms."
-            );
-
-    protected byte[] TranscriptHash() => Transcript.Hash(Negotiated.CipherSuite.PrfHash);
-
-    protected void Record(HandshakeMessage message) => Transcript.Add13(message.Type, message.Body);
-
     // Adds a message to the transcript and to a flight in the handshake epoch.
-    protected void Add(Flight flight, HandshakeMessage message)
-    {
-        Record(message);
-        flight.AddMessage(Epochs13.Handshake, message);
-    }
+    protected void Add(Flight flight, HandshakeMessage message) =>
+        Messages.Add(flight, Epochs13.Handshake, message);
 
-    // CertificateVerify over the transcript through the Certificate.
-    protected HandshakeMessage CertificateVerify(LocalCredential credential, SignatureScheme scheme)
-    {
-        byte[] content = Messages13.SignedContent(
-            Context.Role == DtlsRole.Server,
-            TranscriptHash()
+    protected void AddFinished(Flight flight) =>
+        Messages.AddFinished(
+            flight,
+            Epochs13.Handshake,
+            Secrets.VerifyData(Context.Role == DtlsRole.Client, Messages.Hash())
         );
-        return Context.Flights.Message(
-            HandshakeType.CertificateVerify,
-            new CertificateVerify(scheme, Signatures.Sign(credential, scheme, content)).Encode
-        );
-    }
-
-    protected HandshakeMessage Finished()
-    {
-        byte[] verifyData = Secrets.VerifyData(Context.Role == DtlsRole.Client, TranscriptHash());
-        return Context.Flights.Message(HandshakeType.Finished, writer =>
-            writer.WriteBytes(verifyData)
-        );
-    }
 
     // The peer's certificate in the handshake answers no request by context.
     protected void ReceiveCertificate(HandshakeMessage message, DtlsAlert missing)
     {
-        var certificate = Certificate13.Decode(message.Body);
-        if (certificate.Context.Length != 0)
-        {
-            throw DtlsException.IllegalParameter("the certificate answers another request");
-        }
-
-        if (certificate.Chain.IsEmpty)
+        if (!Messages.ReceiveCertificate(message, requestContext: []))
         {
             throw new DtlsException(
                 missing,
@@ -109,36 +74,18 @@ internal abstract class Handshake13 : HandshakeFlow
                 "The peer sent no certificate, and one is required."
             );
         }
-
-        Context.AcceptCertificate(Context.Certificates.RemoteType, certificate.Chain);
-        Record(message);
-    }
-
-    protected void ReceiveCertificateVerify(HandshakeMessage message)
-    {
-        var verify = Dtls.Core.Handshake.CertificateVerify.Decode(message.Body);
-        byte[] content = Messages13.SignedContent(
-            Context.Role == DtlsRole.Client,
-            TranscriptHash()
-        );
-        // ! The certificate came before.
-        if (!Signatures.Verify13(Negotiated.RemoteKey!, verify.Scheme, content, verify.Signature))
-        {
-            throw DtlsException.DecryptError("the peer's CertificateVerify");
-        }
-
-        Record(message);
     }
 
     protected void ReceiveFinished(HandshakeMessage message)
     {
-        byte[] expected = Secrets.VerifyData(Context.Role != DtlsRole.Client, TranscriptHash());
-        if (!CryptographicOperations.FixedTimeEquals(expected, message.Body))
+        Messages.ReceiveFinished(
+            message,
+            Secrets.VerifyData(Context.Role != DtlsRole.Client, Messages.Hash())
+        );
+        if (Messages.TakePeer() is { } peer)
         {
-            throw DtlsException.DecryptError("the peer's Finished does not match the handshake");
+            Negotiated.Peer = peer;
         }
-
-        Record(message);
     }
 
     protected void Complete()
@@ -147,7 +94,7 @@ internal abstract class Handshake13 : HandshakeFlow
         Secrets.ForgetHandshakeSecrets();
         if (Context.Sessions.IsEnabled)
         {
-            Secrets.DeriveResumptionSecret(TranscriptHash());
+            Secrets.DeriveResumptionSecret(Messages.Hash());
         }
 
         Result = Secrets;

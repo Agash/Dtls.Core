@@ -90,6 +90,16 @@ internal sealed class Secrets13(HandshakeContext context, ReadOnlySpan<byte> pre
             transcriptHash
         );
 
+    // The verify_data of the client's Finished in authentication after the handshake, under its present keys (RFC 9846
+    // section 4.5).
+    public byte[] ClientVerifyData(ReadOnlySpan<byte> transcriptHash) =>
+        KeySchedule13.VerifyData(
+            _suite.PrfHash,
+            Prefix,
+            _isClient ? _write : _read,
+            transcriptHash
+        );
+
     // The handshake traffic secrets only compute the Finished messages; the epoch-2 keys that retransmission still
     // needs live in the record layer.
     public void ForgetHandshakeSecrets()

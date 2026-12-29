@@ -83,6 +83,8 @@ internal sealed class ProtocolSettings : IDisposable
 
     public required RemoteCertificateValidator Validator { get; init; }
 
+    public bool AllowPostHandshakeAuthentication { get; private init; }
+
     public bool ClientCertificateRequired { get; private init; }
 
     public bool CookieExchange { get; private init; }
@@ -157,6 +159,7 @@ internal sealed class ProtocolSettings : IDisposable
                 validatingServer: true,
                 options.RemotePublicKeyValidationCallback
             ),
+            AllowPostHandshakeAuthentication = options.AllowPostHandshakeAuthentication,
             SendPostQuantumKeyShare = options.SendPostQuantumKeyShare,
             ApplicationProtocols = [.. ssl.ApplicationProtocols ?? []],
         }.Checked();

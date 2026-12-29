@@ -9,7 +9,7 @@ namespace Dtls.Core.Tests;
 
 // Handshakes with wolfSSL's example client and server, which speak DTLS 1.3 (few implementations do)
 // as well as 1.2. DTLS_WOLFSSL_EXAMPLES names wolfSSL's examples directory, built with --enable-dtls13
-// --enable-srtp --enable-dtlscid --enable-aesccm --enable-psk --enable-session-ticket; without it the tests are inconclusive. Each side authenticates the
+// --enable-srtp --enable-dtlscid --enable-aesccm --enable-psk --enable-session-ticket --enable-postauth; without it the tests are inconclusive. Each side authenticates the
 // other: wolfSSL trusts the peer's self-signed certificate as its CA.
 [TestClass]
 [TestCategory("Interop")]
@@ -118,6 +118,34 @@ public sealed partial class WolfSslInteropTests(TestContext testContext) : Inter
             connection => Assert.AreEqual(expected, connection.NegotiatedCipherSuite)
         );
     }
+
+    // RFC 9846 section 4.7.2: with -Q the example server asks for the certificate once it has the greeting, and with -d
+    // not in the handshake. It reads on only when the answer satisfies it.
+    [TestMethod]
+    public Task Connect_ToWolfSslServer_AnswersWithItsCertificateLater() =>
+        ConnectAsync(
+            $"-v {Only13} -d -Q",
+            static options => options.AllowPostHandshakeAuthentication = true,
+            static _ => { },
+            afterwards: async (connection, server) =>
+            {
+                await SendTextAsync(connection, "still here");
+                await server.WaitForAsync("still here", Token);
+            }
+        );
+
+    [TestMethod]
+    public Task Accept_FromWolfSslClient_AsksForItsCertificateLater() =>
+        AcceptAsync(
+            $"-v {Only13} -Q",
+            static options => options.ServerAuthenticationOptions.ClientCertificateRequired = false,
+            static connection => Assert.IsNull(connection.RemoteCertificate),
+            afterGreeting: async connection =>
+            {
+                Assert.IsTrue(await connection.RequestClientCertificateAsync(Token));
+                Assert.IsNotNull(connection.RemoteCertificate);
+            }
+        );
 
     // RFC 10024 over DTLS 1.3. wolfSSL's --pqc makes its server insist on the group, which this side only
     // names, so it asks for the share. (It drops a first ClientHello that needs two datagrams.)
@@ -357,7 +385,8 @@ public sealed partial class WolfSslInteropTests(TestContext testContext) : Inter
         string arguments,
         Action<DtlsClientConnectionOptions> configure,
         Action<DtlsConnection> check,
-        DtlsKeyType keyType = DtlsKeyType.EcdsaP256
+        DtlsKeyType keyType = DtlsKeyType.EcdsaP256,
+        Func<DtlsConnection, PeerProcess, Task>? afterwards = null
     )
     {
         using CertificatePair certificates = new(keyType);
@@ -381,12 +410,17 @@ public sealed partial class WolfSslInteropTests(TestContext testContext) : Inter
         await AssertSameKeysAsync(connection, server);
         await SendTextAsync(connection, ClientGreeting);
         Assert.StartsWith(ServerGreeting, await ReceiveTextAsync(connection));
+        if (afterwards is not null)
+        {
+            await afterwards(connection, server);
+        }
     }
 
     private async Task AcceptAsync(
         string arguments,
         Action<DtlsServerConnectionOptions> configure,
-        Action<DtlsConnection> check
+        Action<DtlsConnection> check,
+        Func<DtlsConnection, Task>? afterGreeting = null
     )
     {
         using CertificatePair certificates = new();
@@ -411,6 +445,11 @@ public sealed partial class WolfSslInteropTests(TestContext testContext) : Inter
         check(connection);
         await AssertSameKeysAsync(connection, client);
         Assert.StartsWith(ClientGreeting, await ReceiveTextAsync(connection));
+        if (afterGreeting is not null)
+        {
+            await afterGreeting(connection);
+        }
+
         await SendTextAsync(connection, ServerGreeting);
         await client.WaitForAsync(ServerGreeting, Token);
     }

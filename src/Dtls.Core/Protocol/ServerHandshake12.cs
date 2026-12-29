@@ -61,7 +61,7 @@ internal sealed class ServerHandshake12 : Handshake12
                     );
                 }
 
-                Context.AcceptCertificate(certificate.Type, certificate.Chain);
+                Negotiated.Peer = Context.Identify(certificate.Type, certificate.Chain);
                 Transcript.Add(message);
                 Step = HandshakeStep.ClientKeyExchange;
                 break;

@@ -19,6 +19,7 @@ internal static class ExtensionType
     public const ushort SupportedVersions = 43;
     public const ushort Cookie = 44;
     public const ushort PskKeyExchangeModes = 45;
+    public const ushort PostHandshakeAuthentication = 49;
     public const ushort KeyShare = 51;
 
     // RFC 8449.

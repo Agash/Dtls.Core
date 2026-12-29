@@ -94,8 +94,8 @@ internal sealed class HandshakeContext : IDisposable
         Writer.Datagrams.Flush();
     }
 
-    // Validates the peer's certificate chain or raw public key and keeps it.
-    public void AcceptCertificate(CertificateType type, ImmutableArray<byte[]> chain)
+    // Validates the peer's certificate chain or raw public key.
+    public PeerIdentity Identify(CertificateType type, ImmutableArray<byte[]> chain)
     {
         if (!Settings.AcceptedCertificateTypes.Contains(type))
         {
@@ -106,18 +106,16 @@ internal sealed class HandshakeContext : IDisposable
 
         if (type == CertificateType.RawPublicKey)
         {
-            Negotiated.RemoteCertificate = null;
-            Negotiated.RemoteKey = Settings.Validator.ValidateKey(chain);
-        }
-        else
-        {
-            X509Certificate2 certificate = Settings.Validator.Validate(_owner, chain);
-            Negotiated.RemoteCertificate = certificate;
-            Negotiated.RemoteKey = certificate.PublicKey;
+            return new PeerIdentity(
+                type,
+                chain,
+                Certificate: null,
+                Settings.Validator.ValidateKey(chain)
+            );
         }
 
-        Negotiated.RemoteCertificateType = type;
-        Negotiated.RemoteChain = chain;
+        X509Certificate2 certificate = Settings.Validator.Validate(_owner, chain);
+        return new PeerIdentity(type, chain, certificate, certificate.PublicKey);
     }
 
     // Takes the version the hellos chose.

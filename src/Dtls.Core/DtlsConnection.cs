@@ -56,6 +56,9 @@ public sealed class DtlsConnection : IAsyncDisposable
     private readonly Channel<ReceivedRecord> _received;
     private readonly List<Range> _applicationData = [];
     private bool _warnedPeerNotFollowed;
+
+    // Waits for the client's answer to RequestClientCertificateAsync; null when none is due.
+    private TaskCompletionSource<bool>? _clientCertificate;
     private Task _receiveLoop = Task.CompletedTask;
     private bool _disposed;
     private long _applicationDropped;
@@ -498,6 +501,41 @@ public sealed class DtlsConnection : IAsyncDisposable
     }
 
     /// <summary>
+    /// Asks the client for its certificate, on the server's side of a DTLS 1.3 connection whose client allows it (<see
+    /// cref="DtlsClientConnectionOptions.AllowPostHandshakeAuthentication"/>, RFC 9846 section 4.7.2), as when it
+    /// reaches for something that needs one. The certificate is validated as in the handshake, and one that is refused
+    /// ends the connection. Asking again before the client has answered waits for the same answer.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the wait; the client may still answer.</param>
+    /// <returns>
+    /// True when the client has authenticated, and <see cref="RemoteCertificate"/> is its certificate, which replaces and
+    /// disposes an earlier one; false when it has none to give.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    /// This side is not a DTLS 1.3 server, or the client did not allow it.
+    /// </exception>
+    /// <exception cref="DtlsException">The connection has closed or failed.</exception>
+    public async ValueTask<bool> RequestClientCertificateAsync(
+        CancellationToken cancellationToken = default
+    )
+    {
+        Task<bool> answer;
+        lock (_lock)
+        {
+            ThrowIfUnusable();
+            _association.RequestClientCertificate();
+            _clientCertificate ??= new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            answer = _clientCertificate.Task;
+            Observe();
+        }
+
+        await FlushAsync(cancellationToken).ConfigureAwait(false);
+        return await answer.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Shuts down this side's sending with a close_notify alert. In DTLS 1.3 the peer may go on
     /// sending, and <see cref="ReceiveAsync"/> delivers it until the peer shuts down too
     /// (RFC 9846 section 6.1). DTLS 1.2 has no half-close, so there this closes the connection.
@@ -852,10 +890,17 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             case AssociationState.Connected:
                 _ = _handshake.TrySetResult();
+                if (_association.ClientAuthenticated is { } authenticated)
+                {
+                    _ = _clientCertificate?.TrySetResult(authenticated);
+                    _clientCertificate = null;
+                }
+
                 if (_association.ClosedByPeer)
                 {
                     // DTLS 1.3 half-close: the peer sends nothing more.
                     _ = _received.Writer.TryComplete();
+                    _ = _clientCertificate?.TrySetException(ClosedError());
                 }
 
                 break;
@@ -863,6 +908,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                 // ! A failed association has its error.
                 Exception error = _association.Error!;
                 _ = _handshake.TrySetException(HandshakeError(error));
+                _ = _clientCertificate?.TrySetException(error);
                 _ = _received.Writer.TryComplete(error);
                 break;
             case AssociationState.Closed:
@@ -875,6 +921,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                         )
                     )
                 );
+                _ = _clientCertificate?.TrySetException(ClosedError());
                 _ = _received.Writer.TryComplete();
                 break;
         }
@@ -892,6 +939,9 @@ public sealed class DtlsConnection : IAsyncDisposable
         _ = _timer.Change(due, Timeout.InfiniteTimeSpan);
     }
 
+    private DtlsException ClosedError() =>
+        new(DtlsAlert.CloseNotify, _association.ClosedByPeer, "The DTLS connection is closed.");
+
     private void ThrowIfUnusable()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -902,11 +952,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                 ExceptionDispatchInfo.Throw(_association.Error!);
                 break;
             case AssociationState.Closed:
-                throw new DtlsException(
-                    DtlsAlert.CloseNotify,
-                    _association.ClosedByPeer,
-                    "The DTLS connection is closed."
-                );
+                throw ClosedError();
             case AssociationState.Connected when _association.HasShutDown:
                 throw new DtlsException(
                     DtlsAlert.CloseNotify,
