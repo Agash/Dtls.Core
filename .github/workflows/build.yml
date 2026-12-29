@@ -111,9 +111,9 @@ jobs:
       - name: Native AOT publish and run
         shell: pwsh
         run: |
-          dotnet publish samples/Dtls.Core.Smoke/Dtls.Core.Smoke.csproj -r ${{ matrix.rid }} -c Release -o artifacts/smoke
+          dotnet publish samples/SrtpKeys/SrtpKeys.csproj -r ${{ matrix.rid }} -c Release -o artifacts/smoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = if ($IsWindows) { './artifacts/smoke/Dtls.Core.Smoke.exe' } else { './artifacts/smoke/Dtls.Core.Smoke' }
+          $exe = if ($IsWindows) { './artifacts/smoke/SrtpKeys.exe' } else { './artifacts/smoke/SrtpKeys' }
           & $exe
           exit $LASTEXITCODE
 

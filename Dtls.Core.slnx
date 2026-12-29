@@ -3,6 +3,7 @@
     <File Path=".editorconfig" />
     <File Path=".gitattributes" />
     <File Path=".gitignore" />
+    <File Path="CHANGELOG.md" />
     <File Path="Directory.Build.props" />
     <File Path="Directory.Build.targets" />
     <File Path="Directory.Packages.props" />
@@ -14,7 +15,8 @@
     <Project Path="src/Dtls.Core/Dtls.Core.csproj" />
   </Folder>
   <Folder Name="/samples/">
-    <Project Path="samples/Dtls.Core.Smoke/Dtls.Core.Smoke.csproj" />
+    <Project Path="samples/SrtpKeys/SrtpKeys.csproj" />
+    <Project Path="samples/Echo/Echo.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Dtls.Core.Tests/Dtls.Core.Tests.csproj" />

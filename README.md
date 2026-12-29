@@ -309,6 +309,12 @@ implementations, in both roles where the peer has them:
 Against a peer that speaks only DTLS 1.2, Dtls.Core's default settings negotiate 1.2. LibreSSL has no
 extended master secret, which Dtls.Core requires by default.
 
+## Samples
+
+- [Echo](samples/Echo): a server for many clients and a client for it, which knows the server by its fingerprint.
+- [SrtpKeys](samples/SrtpKeys): two WebRTC-style peers that authenticate each other by fingerprint and agree on SRTP
+  keys.
+
 ## Protocol support
 
 What is and is not implemented, the invariants the tests hold the implementation to, and how a
@@ -316,7 +322,7 @@ connection closes: [docs/protocol-support.md](docs/protocol-support.md).
 
 ## Building
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). What changed between versions is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

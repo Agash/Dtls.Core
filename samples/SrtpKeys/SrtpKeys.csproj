@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
-    <RootNamespace>Dtls.Core.Smoke</RootNamespace>
+    <RootNamespace>SrtpKeys</RootNamespace>
     <IsPackable>false</IsPackable>
     <PublishAot>true</PublishAot>
     <!-- A native executable ships no XML docs. The Compile-only AOT publish (dotnet/sdk#54515) also
