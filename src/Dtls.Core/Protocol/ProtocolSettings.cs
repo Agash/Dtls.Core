@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Dtls.Core.Crypto;
+using Dtls.Core.Handshake;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -37,7 +38,11 @@ internal sealed class ProtocolSettings : IDisposable
 
     public DtlsRole Role { get; }
 
-    public LocalCredential? Credential { get; private init; }
+    // What this side can authenticate with: its raw public key before its certificate.
+    public ImmutableArray<LocalCredential> Credentials { get; private init; } = [];
+
+    // What the peer may authenticate with, most preferred first.
+    public ImmutableArray<CertificateType> AcceptedCertificateTypes { get; private init; }
 
     // Where a client keeps sessions to resume; null when it resumes none.
     public DtlsSessionCache? SessionCache { get; private init; }
@@ -121,9 +126,8 @@ internal sealed class ProtocolSettings : IDisposable
     {
         options.Validate();
         SslClientAuthenticationOptions ssl = options.ClientAuthenticationOptions;
-        var credential = LocalCredential.From(
-            ssl.ClientCertificateContext,
-            FirstWithKey(ssl.ClientCertificates)
+        ImmutableArray<LocalCredential> credentials = Available(options, () =>
+            LocalCredential.From(ssl.ClientCertificateContext, FirstWithKey(ssl.ClientCertificates))
         );
         bool psk = options.PreSharedKeys.Count > 0;
 
@@ -134,7 +138,12 @@ internal sealed class ProtocolSettings : IDisposable
             defaultTimeProvider
         )
         {
-            Credential = credential,
+            Credentials = credentials,
+            AcceptedCertificateTypes = Accepted(
+                options,
+                ssl.RemoteCertificateValidationCallback,
+                ssl.CertificateChainPolicy
+            ),
             SessionCache = ssl.AllowTlsResume ? options.SessionCache : null,
             TargetHost = ssl.TargetHost ?? "",
             PreSharedKeys = [.. options.PreSharedKeys],
@@ -145,7 +154,8 @@ internal sealed class ProtocolSettings : IDisposable
                 ssl.CertificateChainPolicy,
                 ssl.CertificateRevocationCheckMode,
                 ssl.TargetHost,
-                validatingServer: true
+                validatingServer: true,
+                options.RemotePublicKeyValidationCallback
             ),
             SendPostQuantumKeyShare = options.SendPostQuantumKeyShare,
             ApplicationProtocols = [.. ssl.ApplicationProtocols ?? []],
@@ -160,7 +170,9 @@ internal sealed class ProtocolSettings : IDisposable
     {
         options.Validate();
         SslServerAuthenticationOptions ssl = options.ServerAuthenticationOptions;
-        var credential = LocalCredential.From(ssl.ServerCertificateContext, ssl.ServerCertificate);
+        ImmutableArray<LocalCredential> credentials = Available(options, () =>
+            LocalCredential.From(ssl.ServerCertificateContext, ssl.ServerCertificate)
+        );
         bool psk = options.PreSharedKeySelector is not null;
 
         return new ProtocolSettings(
@@ -170,11 +182,16 @@ internal sealed class ProtocolSettings : IDisposable
             defaultTimeProvider
         )
         {
-            Credential = credential,
+            Credentials = credentials,
+            AcceptedCertificateTypes = Accepted(
+                options,
+                ssl.RemoteCertificateValidationCallback,
+                ssl.CertificateChainPolicy
+            ),
             SessionTickets = ssl.AllowTlsResume ? options.SessionTickets : null,
             PreSharedKeySelector = options.PreSharedKeySelector,
             CipherSuites = Usable(options, psk, tls13: false, authentication =>
-                authentication == credential?.Authentication
+                credentials.Any(credential => credential.Authentication == authentication)
             ),
             CipherSuites13 = Usable(options, psk, tls13: true, static _ => true),
             Validator = new RemoteCertificateValidator(
@@ -182,7 +199,8 @@ internal sealed class ProtocolSettings : IDisposable
                 ssl.CertificateChainPolicy,
                 ssl.CertificateRevocationCheckMode,
                 targetHost: null,
-                validatingServer: false
+                validatingServer: false,
+                options.RemotePublicKeyValidationCallback
             ),
             ClientCertificateRequired = ssl.ClientCertificateRequired,
             CookieExchange = options.CookieExchange,
@@ -190,7 +208,51 @@ internal sealed class ProtocolSettings : IDisposable
         }.Checked();
     }
 
-    public void Dispose() => Credential?.Dispose();
+    public void Dispose()
+    {
+        foreach (LocalCredential credential in Credentials)
+        {
+            credential.Dispose();
+        }
+    }
+
+    private static ImmutableArray<LocalCredential> Available(
+        DtlsConnectionOptions options,
+        Func<LocalCredential?> certificate
+    )
+    {
+        ImmutableArray<LocalCredential>.Builder credentials =
+            ImmutableArray.CreateBuilder<LocalCredential>();
+        if (options.AuthenticationKey is { } key)
+        {
+            credentials.Add(LocalCredential.From(key));
+        }
+
+        if (certificate() is { } own)
+        {
+            credentials.Add(own);
+        }
+
+        return credentials.ToImmutable();
+    }
+
+    // An application that pins raw public keys does not mean to take any certificate a public authority has issued, so
+    // certificates are accepted next to them only when it says how it validates those.
+    private static ImmutableArray<CertificateType> Accepted(
+        DtlsConnectionOptions options,
+        RemoteCertificateValidationCallback? callback,
+        X509ChainPolicy? policy
+    )
+    {
+        if (options.RemotePublicKeyValidationCallback is null)
+        {
+            return [CertificateType.X509];
+        }
+
+        return callback is null && policy is null
+            ? [CertificateType.RawPublicKey]
+            : [CertificateType.RawPublicKey, CertificateType.X509];
+    }
 
     // The suites of one version this side can use: implemented, run by the platform, and in DTLS 1.2, where a suite names
     // what authenticates the server, authenticated by something there is. A client offers both kinds of certificate, as

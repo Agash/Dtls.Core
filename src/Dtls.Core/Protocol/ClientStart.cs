@@ -138,6 +138,7 @@ internal sealed class ClientStart : HandshakeFlow
         }
 
         Context.Extensions.Offer(extensions);
+        Context.Certificates.Offer(extensions);
         if (Settings.Allows13)
         {
             _ = extensions

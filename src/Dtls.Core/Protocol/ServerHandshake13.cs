@@ -29,6 +29,18 @@ internal sealed class ServerHandshake13(
             Context.Sessions.Resume(session);
         }
 
+        if (selected is null && Context.Certificates.SelectLocal(hello.Extensions) is null)
+        {
+            throw DtlsException.UnsupportedCertificate(
+                "the client takes no certificate type this server has"
+            );
+        }
+
+        if (RequestsCertificate)
+        {
+            Context.Certificates.SelectRemote(hello.Extensions);
+        }
+
         _takesTicket = TakesTicket(hello.Extensions);
         Context.PeerRandom = hello.Random;
         SendServerFlight(hello, group, clientShare);
@@ -132,6 +144,7 @@ internal sealed class ServerHandshake13(
         flight.AddMessage(0, serverHello);
         Extensions encrypted = new();
         Context.Extensions.Answer(encrypted);
+        Context.Certificates.Answer(encrypted);
         Add(
             flight,
             Context.Flights.Message(
@@ -157,7 +170,7 @@ internal sealed class ServerHandshake13(
         if (selected is null)
         {
             // ! A handshake without a pre-shared key starts only with a certificate.
-            LocalCredential credential = Settings.Credential!;
+            LocalCredential credential = Context.Certificates.Local!;
             Add(
                 flight,
                 Context.Flights.Message(

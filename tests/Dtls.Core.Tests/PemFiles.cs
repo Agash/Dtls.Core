@@ -10,6 +10,8 @@ internal sealed class PemFiles : IDisposable
 
     public string Certificate { get; } = Path.GetTempFileName();
 
+    public string PublicKey { get; } = Path.GetTempFileName();
+
     public string Key { get; } = Path.GetTempFileName();
 
     public static async Task<PemFiles> WriteAsync(
@@ -27,12 +29,18 @@ internal sealed class PemFiles : IDisposable
             ?? certificate.GetRSAPrivateKey();
         Assert.IsNotNull(key);
         await File.WriteAllTextAsync(files.Key, key.ExportPkcs8PrivateKeyPem(), cancellationToken);
+        await File.WriteAllTextAsync(
+            files.PublicKey,
+            key.ExportSubjectPublicKeyInfoPem(),
+            cancellationToken
+        );
         return files;
     }
 
     public void Dispose()
     {
         File.Delete(Certificate);
+        File.Delete(PublicKey);
         File.Delete(Key);
     }
 }

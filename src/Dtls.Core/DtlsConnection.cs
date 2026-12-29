@@ -106,9 +106,16 @@ public sealed class DtlsConnection : IAsyncDisposable
         _association.Negotiated.PreSharedKeyIdentity;
 
     /// <summary>
-    /// Gets the peer's certificate, which the handshake validated; null when a pre-shared key authenticated the peer.
+    /// Gets the peer's certificate, which the handshake validated; null when a raw public key or a pre-shared key
+    /// authenticated the peer.
     /// </summary>
     public X509Certificate2? RemoteCertificate => _association.Negotiated.RemoteCertificate;
+
+    /// <summary>
+    /// Gets the public key the peer proved to hold: its certificate's, or the raw one it authenticated with (RFC 7250);
+    /// null when it had neither.
+    /// </summary>
+    public PublicKey? RemotePublicKey => _association.Negotiated.RemoteKey;
 
     /// <summary>Gets the DTLS version the handshake settled on.</summary>
     public DtlsProtocols NegotiatedProtocol => _association.Negotiated.Version;

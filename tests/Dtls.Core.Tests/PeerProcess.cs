@@ -63,6 +63,13 @@ internal sealed class PeerProcess : IDisposable
     public Task<string> WaitForAsync(Regex pattern, CancellationToken cancellationToken) =>
         _output.WaitForAsync(pattern, cancellationToken);
 
+    // Everything a program prints that ends by itself.
+    public async Task<string> ReadToEndAsync(CancellationToken cancellationToken)
+    {
+        await _process.WaitForExitAsync(cancellationToken);
+        return _output.ToString();
+    }
+
     public void Dispose()
     {
         if (!_process.HasExited)

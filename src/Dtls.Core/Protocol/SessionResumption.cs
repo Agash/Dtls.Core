@@ -32,6 +32,7 @@ internal sealed class SessionResumption(HandshakeContext context)
                     : _settings.CipherSuites
             ).Any(suite => suite.Suite == session.Suite)
             && _settings.Protocols.HasFlag(session.Protocol)
+            && Accepts(session)
         );
 
     // Server: the session of a ticket, when it may be resumed in this version.
@@ -39,6 +40,7 @@ internal sealed class SessionResumption(HandshakeContext context)
         _settings.SessionTickets?.Open(ticket, Now) is { } session
         && session.Protocol == version
         && (!_settings.ClientCertificateRequired || !session.PeerChain.IsEmpty)
+        && Accepts(session)
             ? session
             : null;
 
@@ -50,7 +52,7 @@ internal sealed class SessionResumption(HandshakeContext context)
         context.Negotiated.IsResumed = true;
         if (!session.PeerChain.IsEmpty)
         {
-            context.AcceptCertificate(session.PeerChain);
+            context.AcceptCertificate(session.PeerType, session.PeerChain);
         }
     }
 
@@ -98,11 +100,16 @@ internal sealed class SessionResumption(HandshakeContext context)
     // Client: a DTLS 1.2 session resumed without a new ticket can be resumed again.
     public void Return(CachedSession session) => _settings.SessionCache?.Add(session);
 
+    // Whether the peer would still be asked for what it authenticated with then.
+    private bool Accepts(Session session) =>
+        session.PeerChain.IsEmpty || _settings.AcceptedCertificateTypes.Contains(session.PeerType);
+
     private Session Describe(byte[] secret, DateTimeOffset now) =>
         new(
             context.Negotiated.Version,
             context.Negotiated.CipherSuite.Suite,
             secret,
+            context.Negotiated.RemoteCertificateType,
             context.Negotiated.RemoteChain,
             _authenticated ?? now
         );

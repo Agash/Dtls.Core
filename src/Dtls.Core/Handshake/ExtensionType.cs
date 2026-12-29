@@ -7,6 +7,10 @@ internal static class ExtensionType
     public const ushort EcPointFormats = 11;
     public const ushort SignatureAlgorithms = 13;
     public const ushort UseSrtp = 14;
+
+    // RFC 7250.
+    public const ushort ClientCertificateType = 19;
+    public const ushort ServerCertificateType = 20;
     public const ushort ExtendedMasterSecret = 23;
 
     // RFC 5077.

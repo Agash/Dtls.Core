@@ -14,11 +14,46 @@ internal sealed class RemoteCertificateValidator(
     X509ChainPolicy? chainPolicy,
     X509RevocationMode revocationMode,
     string? targetHost,
-    bool validatingServer
+    bool validatingServer,
+    Func<PublicKey, bool>? keyCallback
 )
 {
     private const string ServerAuthentication = "1.3.6.1.5.5.7.3.1";
     private const string ClientAuthentication = "1.3.6.1.5.5.7.3.2";
+
+    // Returns the peer's raw public key when it is accepted; throws otherwise. Nothing but the application can say whose
+    // it is (RFC 7250 section 4.3).
+    public PublicKey ValidateKey(IReadOnlyList<byte[]> chain)
+    {
+        if (chain is not [var encoded])
+        {
+            throw DtlsException.IllegalParameter("more than one raw public key");
+        }
+
+        PublicKey key;
+        int read;
+        try
+        {
+            key = PublicKey.CreateFromSubjectPublicKeyInfo(encoded, out read);
+        }
+        catch (CryptographicException error)
+        {
+            throw DtlsException.CorruptCertificate(
+                $"its raw public key could not be read ({error.Message})"
+            );
+        }
+
+        if (read != encoded.Length)
+        {
+            throw DtlsException.CorruptCertificate("data follows its raw public key");
+        }
+
+        return keyCallback?.Invoke(key) == true
+            ? key
+            : throw DtlsException.BadCertificate(
+                "the remote public key validation callback refused it"
+            );
+    }
 
     // Returns the peer's certificate when it is accepted; throws otherwise.
     public X509Certificate2 Validate(object sender, IReadOnlyList<byte[]> chainDer)
@@ -31,6 +66,16 @@ internal sealed class RemoteCertificateValidator(
         catch (CryptographicException error)
         {
             throw DtlsException.CorruptCertificate($"it could not be read ({error.Message})");
+        }
+
+        // RFC 9846 section 4.5.1.2, RFC 5246 section 7.4.2: it signs the handshake.
+        if (
+            certificate.Extensions.OfType<X509KeyUsageExtension>().FirstOrDefault() is { } usage
+            && !usage.KeyUsages.HasFlag(X509KeyUsageFlags.DigitalSignature)
+        )
+        {
+            certificate.Dispose();
+            throw DtlsException.BadCertificate("its key usage does not include signatures");
         }
 
         SslPolicyErrors errors = SslPolicyErrors.None;

@@ -45,12 +45,13 @@ public sealed class DtlsServerConnectionOptions : DtlsConnectionOptions
         ArgumentNullException.ThrowIfNull(ServerAuthenticationOptions);
         if (
             PreSharedKeySelector is null
+            && AuthenticationKey is null
             && ServerAuthenticationOptions.ServerCertificate is null
             && ServerAuthenticationOptions.ServerCertificateContext is null
         )
         {
             throw new ArgumentException(
-                "A DTLS server needs a certificate or pre-shared keys: set ServerCertificate, ServerCertificateContext or PreSharedKeySelector.",
+                "A DTLS server needs something to authenticate with: set ServerCertificate, ServerCertificateContext, AuthenticationKey or PreSharedKeySelector.",
                 nameof(ServerAuthenticationOptions)
             );
         }

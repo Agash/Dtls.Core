@@ -5,7 +5,7 @@ using Dtls.Core.Handshake;
 
 namespace Dtls.Core.Crypto;
 
-// Signing with this side's certificate key and verifying with the peer's certificate, in the
+// Signing with this side's certificate key and verifying with the peer's public key, in the
 // signature schemes of RFC 9846 section 4.3.3 that TLS 1.2 shares. In TLS 1.2 an ECDSA scheme names the hash
 // only (RFC 5246 section 7.4.1.4.1): any curve signs with either.
 internal static class Signatures
@@ -90,10 +90,10 @@ internal static class Signatures
             _ => throw new InvalidOperationException("The credential has no private key."),
         };
 
-    // Verifies a signature with a certificate's public key. A scheme that does not match the key, or a
+    // Verifies a signature with a public key. A scheme that does not match the key, or a
     // scheme this side did not offer, fails verification rather than being tried.
     public static bool Verify(
-        X509Certificate2 certificate,
+        PublicKey key,
         SignatureScheme scheme,
         ReadOnlySpan<byte> data,
         ReadOnlySpan<byte> signature
@@ -110,7 +110,7 @@ internal static class Signatures
             {
                 case SignatureScheme.EcdsaSecp256r1Sha256 or SignatureScheme.EcdsaSecp384r1Sha384:
                 {
-                    using ECDsa? ecdsa = certificate.GetECDsaPublicKey();
+                    using ECDsa? ecdsa = key.GetECDsaPublicKey();
                     return ecdsa is not null
                         && ecdsa.VerifyData(
                             data,
@@ -122,7 +122,7 @@ internal static class Signatures
 
                 default:
                 {
-                    using RSA? rsa = certificate.GetRSAPublicKey();
+                    using RSA? rsa = key.GetRSAPublicKey();
                     return rsa is not null
                         && rsa.VerifyData(data, signature, Hash(scheme), Padding(scheme));
                 }
@@ -168,7 +168,7 @@ internal static class Signatures
     // Verifies a DTLS 1.3 signature: the scheme must be one DTLS 1.3 allows and, for ECDSA, match the
     // key's curve.
     public static bool Verify13(
-        X509Certificate2 certificate,
+        PublicKey key,
         SignatureScheme scheme,
         ReadOnlySpan<byte> data,
         ReadOnlySpan<byte> signature
@@ -181,14 +181,14 @@ internal static class Signatures
 
         if (scheme is SignatureScheme.EcdsaSecp256r1Sha256 or SignatureScheme.EcdsaSecp384r1Sha384)
         {
-            using ECDsa? ecdsa = certificate.GetECDsaPublicKey();
+            using ECDsa? ecdsa = key.GetECDsaPublicKey();
             if (ecdsa?.KeySize != (scheme == SignatureScheme.EcdsaSecp256r1Sha256 ? 256 : 384))
             {
                 return false;
             }
         }
 
-        return Verify(certificate, scheme, data, signature);
+        return Verify(key, scheme, data, signature);
     }
 
     private static HashAlgorithmName Hash(SignatureScheme scheme) =>

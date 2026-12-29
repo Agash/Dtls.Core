@@ -50,7 +50,10 @@ internal sealed class ServerHandshake12 : Handshake12
                     : HandshakeStep.ClientKeyExchange;
                 break;
             case (HandshakeStep.ClientCertificate, HandshakeType.Certificate):
-                var certificate = CertificateMessage.Decode(message.Body);
+                var certificate = CertificateMessage.Decode(
+                    Context.Certificates.RemoteType,
+                    message.Body
+                );
                 if (certificate.Chain.IsEmpty)
                 {
                     throw DtlsException.HandshakeFailure(
@@ -58,7 +61,7 @@ internal sealed class ServerHandshake12 : Handshake12
                     );
                 }
 
-                Context.AcceptCertificate(certificate.Chain);
+                Context.AcceptCertificate(certificate.Type, certificate.Chain);
                 Transcript.Add(message);
                 Step = HandshakeStep.ClientKeyExchange;
                 break;
@@ -68,7 +71,7 @@ internal sealed class ServerHandshake12 : Handshake12
                     : AgreeOnSecret(ClientKeyExchange.Decode(message.Body).PublicKey);
                 Transcript.Add(message);
                 DeriveKeys(premasterSecret);
-                Step = Negotiated.RemoteCertificate is not null
+                Step = Negotiated.RemoteKey is not null
                     ? HandshakeStep.ClientCertificateVerify
                     : HandshakeStep.Finished;
                 break;
@@ -77,7 +80,7 @@ internal sealed class ServerHandshake12 : Handshake12
                 // ! This step follows only a certificate.
                 if (
                     !Signatures.Verify(
-                        Negotiated.RemoteCertificate!,
+                        Negotiated.RemoteKey!,
                         verify.Scheme,
                         Transcript.Bytes,
                         verify.Signature
@@ -164,11 +167,24 @@ internal sealed class ServerHandshake12 : Handshake12
         DtlsNamedGroup group = KeyShare.SupportedGroups.FirstOrDefault(g =>
             groups is null || groups.Contains(g)
         );
+        LocalCredential? credential = Context.Certificates.SelectLocal(extensions);
         CipherSuiteInfo suite = Settings.CipherSuites.FirstOrDefault(s =>
-            hello.CipherSuites.Contains((ushort)s.Suite) && (group != default || !s.Ephemeral)
+            hello.CipherSuites.Contains((ushort)s.Suite)
+            && (group != default || !s.Ephemeral)
+            && (
+                s.Authentication == AuthenticationKind.PreSharedKey
+                || s.Authentication == credential?.Authentication
+            )
         );
         if (suite.Suite == default)
         {
+            if (credential is null && !Settings.Credentials.IsEmpty)
+            {
+                throw DtlsException.UnsupportedCertificate(
+                    "the client takes no certificate type this server has"
+                );
+            }
+
             throw DtlsException.HandshakeFailure(
                 group == default
                     ? "the client offers no elliptic curve group this server uses"
@@ -192,6 +208,11 @@ internal sealed class ServerHandshake12 : Handshake12
         if (extensions.TryGet(ExtensionType.SignatureAlgorithms, out ReadOnlySpan<byte> schemes))
         {
             _signatureSchemes = HelloExtensions.ReadSignatureAlgorithms(schemes);
+        }
+
+        if (RequestsCertificate && _resumed is null)
+        {
+            Context.Certificates.SelectRemote(extensions);
         }
 
         Context.Extensions.Select(extensions);
@@ -282,6 +303,11 @@ internal sealed class ServerHandshake12 : Handshake12
 
         Context.Extensions.AnswerConnectionIds(extensions);
         Context.Extensions.Answer(extensions);
+        if (!UsesPsk && !Negotiated.IsResumed)
+        {
+            Context.Certificates.Answer(extensions);
+        }
+
         return Context.Flights.Message(
             HandshakeType.ServerHello,
             new ServerHello(
@@ -332,12 +358,12 @@ internal sealed class ServerHandshake12 : Handshake12
         if (!UsesPsk)
         {
             // ! A suite authenticated by certificate is chosen only with one.
-            LocalCredential credential = Settings.Credential!;
+            LocalCredential credential = Context.Certificates.Local!;
             Add(
                 flight,
                 Context.Flights.Message(
                     HandshakeType.Certificate,
-                    new CertificateMessage(credential.Chain).Encode
+                    new CertificateMessage(credential.Type, credential.Chain).Encode
                 )
             );
             Add(flight, SignedKeyExchange(credential, Offer(group)));

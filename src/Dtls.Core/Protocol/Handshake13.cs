@@ -110,7 +110,7 @@ internal abstract class Handshake13 : HandshakeFlow
             );
         }
 
-        Context.AcceptCertificate(certificate.Chain);
+        Context.AcceptCertificate(Context.Certificates.RemoteType, certificate.Chain);
         Record(message);
     }
 
@@ -122,14 +122,7 @@ internal abstract class Handshake13 : HandshakeFlow
             TranscriptHash()
         );
         // ! The certificate came before.
-        if (
-            !Signatures.Verify13(
-                Negotiated.RemoteCertificate!,
-                verify.Scheme,
-                content,
-                verify.Signature
-            )
-        )
+        if (!Signatures.Verify13(Negotiated.RemoteKey!, verify.Scheme, content, verify.Signature))
         {
             throw DtlsException.DecryptError("the peer's CertificateVerify");
         }

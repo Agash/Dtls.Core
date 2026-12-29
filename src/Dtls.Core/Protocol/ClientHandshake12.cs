@@ -45,13 +45,16 @@ internal sealed class ClientHandshake12 : Handshake12
                 };
                 break;
             case (HandshakeStep.ServerCertificate, HandshakeType.Certificate):
-                var certificate = CertificateMessage.Decode(message.Body);
+                var certificate = CertificateMessage.Decode(
+                    Context.Certificates.RemoteType,
+                    message.Body
+                );
                 if (certificate.Chain.IsEmpty)
                 {
                     throw DtlsException.HandshakeFailure("the server sent no certificate");
                 }
 
-                Context.AcceptCertificate(certificate.Chain);
+                Context.AcceptCertificate(certificate.Type, certificate.Chain);
                 Transcript.Add(message);
                 Step = HandshakeStep.ServerKeyExchange;
                 break;
@@ -171,7 +174,8 @@ internal sealed class ClientHandshake12 : Handshake12
                         or ExtensionType.ExtendedMasterSecret
                         or ExtensionType.RenegotiationInfo
                 || (type == ExtensionType.SessionTicket && Settings.SessionCache is not null)
-                || Context.Extensions.WasOffered(type);
+                || Context.Extensions.WasOffered(type)
+                || Context.Certificates.WasOffered(type);
             if (!expected)
             {
                 throw new DtlsException(
@@ -187,6 +191,7 @@ internal sealed class ClientHandshake12 : Handshake12
         CheckSecurityExtensions(hello.Extensions);
         Context.Extensions.AcceptConnectionIds(hello.Extensions);
         Context.Extensions.AcceptAnswer(hello.Extensions);
+        Context.Certificates.AcceptAnswer(hello.Extensions);
 
         // A server that resumes the session answers with the session ID that came with its ticket (RFC 5077 section
         // 3.4), and with its cipher suite (RFC 5246 section 7.4.1.3).
@@ -277,14 +282,7 @@ internal sealed class ClientHandshake12 : Handshake12
             .. exchange.Parameters.ToArray(),
         ];
         // ! The certificate came before the key exchange.
-        if (
-            !Signatures.Verify(
-                Negotiated.RemoteCertificate!,
-                exchange.Scheme,
-                signed,
-                exchange.Signature
-            )
-        )
+        if (!Signatures.Verify(Negotiated.RemoteKey!, exchange.Scheme, signed, exchange.Signature))
         {
             throw DtlsException.DecryptError("the server's key exchange signature");
         }
@@ -335,7 +333,7 @@ internal sealed class ClientHandshake12 : Handshake12
         LocalCredential? credential = null;
         if (_certificateRequest is { } request)
         {
-            credential = Settings.Credential;
+            credential = Context.Certificates.Local;
             if (
                 credential is not null
                 && !Signatures.CanSignAny(credential, request.SignatureSchemes)
@@ -350,7 +348,10 @@ internal sealed class ClientHandshake12 : Handshake12
                 flight,
                 Context.Flights.Message(
                     HandshakeType.Certificate,
-                    new CertificateMessage(credential?.Chain ?? []).Encode
+                    new CertificateMessage(
+                        credential?.Type ?? CertificateType.X509,
+                        credential?.Chain ?? []
+                    ).Encode
                 )
             );
         }

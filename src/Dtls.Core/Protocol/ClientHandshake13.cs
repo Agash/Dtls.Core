@@ -120,7 +120,11 @@ internal sealed class ClientHandshake13 : Handshake13
             // supported_groups may come unasked, for the client's next connection (RFC 9846 section 4.3.7).
             bool allowed =
                 type is not (ExtensionType.ConnectionId or ExtensionType.ReturnRoutabilityCheck)
-                && (type == ExtensionType.SupportedGroups || Context.Extensions.WasOffered(type));
+                && (
+                    type == ExtensionType.SupportedGroups
+                    || Context.Extensions.WasOffered(type)
+                    || Context.Certificates.WasOffered(type)
+                );
             if (!allowed)
             {
                 throw new DtlsException(
@@ -132,6 +136,7 @@ internal sealed class ClientHandshake13 : Handshake13
         }
 
         Context.Extensions.AcceptAnswer(extensions);
+        Context.Certificates.AcceptAnswer(extensions);
     }
 
     // The client's last flight, in epoch 2: its certificate when asked for, the proof it holds the key, and its
@@ -142,7 +147,7 @@ internal sealed class ClientHandshake13 : Handshake13
         if (_certificateRequest is { } request)
         {
             ImmutableArray<SignatureScheme> schemes = SignatureSchemes(request.Extensions);
-            LocalCredential? credential = Settings.Credential;
+            LocalCredential? credential = Context.Certificates.Local;
             if (credential is not null && !schemes.Any(s => Signatures.CanSign13(credential, s)))
             {
                 Context.Logger.ClientCertificateUnusable();

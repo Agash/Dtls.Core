@@ -148,6 +148,37 @@ internal static class HelloExtensions
             : throw DtlsException.Decode("an empty application protocol list");
     }
 
+    // RFC 7250 section 3: the types a client offers, most preferred first.
+    public static byte[] CertificateTypes(IReadOnlyCollection<CertificateType> types) =>
+        [(byte)types.Count, .. types.Cast<byte>()];
+
+    public static List<CertificateType> ReadCertificateTypes(ReadOnlySpan<byte> data)
+    {
+        WireReader reader = new(data);
+        ReadOnlySpan<byte> types = reader.ReadVector8();
+        reader.ExpectEnd();
+        if (types.IsEmpty)
+        {
+            throw DtlsException.Decode("an empty list of certificate types");
+        }
+
+        List<CertificateType> list = [];
+        foreach (byte type in types)
+        {
+            list.Add((CertificateType)type);
+        }
+
+        return list;
+    }
+
+    // The one type a server chose.
+    public static byte[] CertificateType(CertificateType type) => [(byte)type];
+
+    public static CertificateType ReadCertificateType(ReadOnlySpan<byte> data) =>
+        data is [var type]
+            ? (CertificateType)type
+            : throw DtlsException.Decode("the certificate type");
+
     // RFC 5746 section 3.2: an initial handshake's renegotiation_info carries an empty renegotiated_connection.
     public static byte[] EmptyRenegotiationInfo() => [0];
 

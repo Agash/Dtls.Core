@@ -1,4 +1,6 @@
 using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 
@@ -70,6 +72,21 @@ public abstract class DtlsConnectionOptions
     /// sign for are left out.
     /// </summary>
     public IReadOnlyList<TlsCipherSuite>? CipherSuites { get; set; }
+
+    /// <summary>
+    /// Gets or sets the private key this side authenticates with by its public key alone, without a certificate (a raw
+    /// public key, RFC 7250): ECDSA P-256 or P-384, or RSA. The peer must know the key and accept raw public keys; one
+    /// that does not gets the certificate, when there is one too. The key stays the caller's to dispose. Null by default.
+    /// </summary>
+    public AsymmetricAlgorithm? AuthenticationKey { get; set; }
+
+    /// <summary>
+    /// Gets or sets the check whether a raw public key (RFC 7250) is the one the peer should have; null by default, which
+    /// accepts none. It is all that authenticates the peer, so it has to compare the key with one it knows. With it, a
+    /// peer's certificate is accepted only when <c>RemoteCertificateValidationCallback</c> or
+    /// <c>CertificateChainPolicy</c> of the authentication options is set as well.
+    /// </summary>
+    public Func<PublicKey, bool>? RemotePublicKeyValidationCallback { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether DTLS 1.3 uses a pre-shared key without an ephemeral key exchange when the

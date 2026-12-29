@@ -307,6 +307,7 @@ public sealed class SessionResumptionTests : IDisposable
                 DtlsProtocols.Dtls13,
                 TlsCipherSuite.TLS_AES_128_GCM_SHA256,
                 RandomNumberGenerator.GetBytes(32),
+                CertificateType.X509,
                 [],
                 now
             ),

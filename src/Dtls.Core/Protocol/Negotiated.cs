@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Dtls.Core.Crypto;
+using Dtls.Core.Handshake;
 
 namespace Dtls.Core.Protocol;
 
@@ -24,11 +25,16 @@ internal sealed class Negotiated : IDisposable
     // The peer was authenticated in an earlier handshake, whose session this one resumed.
     public bool IsResumed { get; set; }
 
-    // The peer's certificate and those above it, as they were sent.
+    public CertificateType RemoteCertificateType { get; set; }
+
+    // The peer's certificate and those above it, or its raw public key, as they were sent.
     public ImmutableArray<byte[]> RemoteChain { get; set; } = [];
 
     // The identity of the pre-shared key that authenticated both sides; null when certificates did.
     public ReadOnlyMemory<byte>? PreSharedKeyIdentity { get; set; }
+
+    // The key the peer signs with, its certificate's or a raw one.
+    public PublicKey? RemoteKey { get; set; }
 
     public X509Certificate2? RemoteCertificate
     {

@@ -270,7 +270,7 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
             }
         }
 
-        if (Settings.Credential is null)
+        if (Settings.Credentials.IsEmpty)
         {
             throw DtlsException.UnknownPreSharedKey();
         }

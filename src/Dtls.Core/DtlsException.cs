@@ -114,6 +114,10 @@ public sealed class DtlsException : IOException
             $"The peer's certificate was refused: {what}."
         );
 
+    // RFC 7250 section 4.2: the two sides have no certificate type in common.
+    internal static DtlsException UnsupportedCertificate(string what) =>
+        new(DtlsAlert.UnsupportedCertificate, isRemote: false, $"The handshake failed: {what}.");
+
     internal static DtlsException FromPeer(DtlsAlert alert) =>
         new(alert, isRemote: true, $"The peer sent the {alert} alert.");
 }

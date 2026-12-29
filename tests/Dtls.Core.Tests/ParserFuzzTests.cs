@@ -38,7 +38,9 @@ public sealed class ParserFuzzTests(TestContext testContext) : ConnectionTest(te
             (HandshakeType.ClientHello, static b => _ = ClientHello.Decode(b)),
             (HandshakeType.HelloVerifyRequest, static b => _ = HelloVerifyRequest.Decode(b)),
             (HandshakeType.ServerHello, static b => _ = ServerHello.Decode(b)),
-            (HandshakeType.Certificate, static b => _ = CertificateMessage.Decode(b)),
+            (HandshakeType.Certificate, static b =>
+                _ = CertificateMessage.Decode(CertificateType.X509, b)
+            ),
             (HandshakeType.ServerKeyExchange, static b => _ = ServerKeyExchange.Decode(b)),
             (HandshakeType.CertificateRequest, static b =>
                 _ = Handshake.CertificateRequest.Decode(b)
@@ -85,6 +87,19 @@ public sealed class ParserFuzzTests(TestContext testContext) : ConnectionTest(te
         );
         FuzzDecoder("pre_shared_key", [offered.ToArray()], static b =>
             _ = OfferedPsks.From(new Extensions().Add(ExtensionType.PreSharedKey, b))
+        );
+
+        FuzzDecoder(
+            "raw public key",
+            [Encode(new CertificateMessage(CertificateType.RawPublicKey, [new byte[91]]).Encode)],
+            static b => _ = CertificateMessage.Decode(CertificateType.RawPublicKey, b)
+        );
+        FuzzDecoder(
+            "certificate types",
+            [
+                [2, 2, 0],
+            ],
+            static b => _ = HelloExtensions.ReadCertificateTypes(b)
         );
 
         static byte[] Encode(Action<WireWriter> encode)

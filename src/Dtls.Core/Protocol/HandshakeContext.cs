@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
 using Microsoft.Extensions.Logging;
@@ -34,6 +35,7 @@ internal sealed class HandshakeContext : IDisposable
         Acknowledgements = new Acknowledgements(Writer, Reassembler, settings.TimeProvider, logger);
         ConnectionIds = new ConnectionIds(this);
         Extensions = new ExtensionNegotiation(this);
+        Certificates = new CertificateNegotiation(this);
         Sessions = new SessionResumption(this);
     }
 
@@ -59,6 +61,8 @@ internal sealed class HandshakeContext : IDisposable
     public ConnectionIds ConnectionIds { get; }
 
     public ExtensionNegotiation Extensions { get; }
+
+    public CertificateNegotiation Certificates { get; }
 
     public SessionResumption Sessions { get; }
 
@@ -90,10 +94,29 @@ internal sealed class HandshakeContext : IDisposable
         Writer.Datagrams.Flush();
     }
 
-    // Validates the peer's certificate chain and keeps it.
-    public void AcceptCertificate(ImmutableArray<byte[]> chain)
+    // Validates the peer's certificate chain or raw public key and keeps it.
+    public void AcceptCertificate(CertificateType type, ImmutableArray<byte[]> chain)
     {
-        Negotiated.RemoteCertificate = Settings.Validator.Validate(_owner, chain);
+        if (!Settings.AcceptedCertificateTypes.Contains(type))
+        {
+            throw DtlsException.UnsupportedCertificate(
+                "the peer authenticates with a certificate, and only a raw public key is accepted"
+            );
+        }
+
+        if (type == CertificateType.RawPublicKey)
+        {
+            Negotiated.RemoteCertificate = null;
+            Negotiated.RemoteKey = Settings.Validator.ValidateKey(chain);
+        }
+        else
+        {
+            X509Certificate2 certificate = Settings.Validator.Validate(_owner, chain);
+            Negotiated.RemoteCertificate = certificate;
+            Negotiated.RemoteKey = certificate.PublicKey;
+        }
+
+        Negotiated.RemoteCertificateType = type;
         Negotiated.RemoteChain = chain;
     }
 

@@ -91,6 +91,27 @@ server sets it too, and names a `TLS_PSK_WITH_` suite in `CipherSuites` for DTLS
 
 A server that also has a certificate serves clients of both kinds.
 
+## Raw public keys
+
+A device can authenticate with a key pair whose public half its peer knows, without a certificate
+([RFC 7250](https://www.rfc-editor.org/rfc/rfc7250)):
+
+```csharp
+DtlsClientConnectionOptions client = new()
+{
+    AuthenticationKey = deviceKey,                     // ECDSA P-256 or P-384, or RSA
+    RemotePublicKeyValidationCallback = key =>
+        key.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(serverPublicKey),
+};
+```
+
+The callback is all that authenticates the peer, so it has to compare the key with one it knows. The server has
+the same two options, and asks for the client's key with `ClientCertificateRequired`. Each side chooses for
+itself: one can have a key and the other a certificate, and a side with both gives its certificate to a peer that
+does not take raw keys. With the callback set, a certificate is accepted only when the authentication options say
+how to validate it (`RemoteCertificateValidationCallback` or `CertificateChainPolicy`).
+`DtlsConnection.RemotePublicKey` is the key the peer proved to hold.
+
 ## Resuming sessions
 
 A client that connects to the same server again can resume its session: the handshake is shorter and carries
@@ -216,6 +237,7 @@ does not finish within `HandshakeTimeout` throws `TimeoutException`. Once connec
 | DTLS 1.3 cipher suites | `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256`, `TLS_AES_128_CCM_SHA256` (`TLS_AES_128_CCM_8_SHA256` is left out: RFC 9147 section 4.5.3 forbids it without extra forgery safeguards) |
 | DTLS 1.2 cipher suites | `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`, `..._AES_256_GCM_SHA384`, `..._CHACHA20_POLY1305_SHA256`, and the `ECDHE_RSA` equivalents; `TLS_ECDHE_ECDSA_WITH_AES_128_CCM` and `..._AES_256_CCM` (RFC 7251); `..._AES_128_CCM_8` and `..._AES_256_CCM_8` when named in `CipherSuites`, for CoAP (RFC 7252), with RFC 9147's limit of 128 failed records per key. AES-CCM runs where .NET provides `AesCcm`: Windows and Linux, not macOS |
 | Session resumption | tickets, in DTLS 1.2 (RFC 5077) and DTLS 1.3 (RFC 9846) |
+| Authentication | X.509 certificates, raw public keys (RFC 7250), pre-shared keys |
 | Pre-shared keys | DTLS 1.3 with an ephemeral key exchange, or alone with `UsePreSharedKeyAlone`; DTLS 1.2 `TLS_ECDHE_PSK_WITH_` AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 and AES-128-CCM (RFC 8442, RFC 7905), and when named AES-128-CCM-8 and the `TLS_PSK_WITH_` suites with AES-GCM, AES-CCM, AES-CCM-8 and ChaCha20-Poly1305 (RFC 5487, RFC 6655) |
 | Groups | X25519, P-256, P-384; in DTLS 1.3 also the post-quantum X25519MLKEM768 (RFC 10024) where .NET provides `MLKem`. A client names it and a server asks for it along with its cookie; `SendPostQuantumKeyShare` sends the 1216-byte share at once |
 | Signatures | ECDSA with SHA-256 and SHA-384, RSA-PSS, RSA PKCS #1 (DTLS 1.2) |
@@ -232,7 +254,7 @@ implementations, in both roles where the peer has them:
 | Peer | Versions | Dtls.Core as client | Dtls.Core as server | DTLS-SRTP |
 | --- | --- | --- | --- | --- |
 | wolfSSL 5.9 (Linux) | 1.3, 1.2, and either; connection IDs, pre-shared keys and resumption in both | yes | yes | yes |
-| OpenSSL (Linux, macOS) | 1.2; pre-shared keys and resumption | yes | yes | yes |
+| OpenSSL (Linux, macOS; as a client also Windows) | 1.2, and 1.3 from OpenSSL 4 on; pre-shared keys, raw public keys and resumption in both | yes | yes | yes |
 | Schannel (Windows) | 1.2 | yes | yes | yes |
 | Network.framework (macOS) | 1.2 | yes | yes | not in its API |
 | LibreSSL (macOS) | 1.2 | | yes, with `RequireExtendedMasterSecret` off | yes |

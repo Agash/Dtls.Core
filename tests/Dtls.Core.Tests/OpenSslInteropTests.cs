@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 
 namespace Dtls.Core.Tests;
@@ -33,16 +34,31 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
     // s_client works, so our server is checked there, and our client on Linux and macOS.
     [TestMethod]
     [OSCondition(OperatingSystems.Linux | OperatingSystems.OSX)]
-    [DataRow(DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-AES128-GCM-SHA256", true)]
-    [DataRow(DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-AES256-GCM-SHA384", false)]
-    [DataRow(DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-CHACHA20-POLY1305", false)]
-    [DataRow(DtlsKeyType.Rsa2048, "ECDHE-RSA-AES128-GCM-SHA256", false)]
-    [DataRow(DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-AES128-CCM", false)]
-    [DataRow(DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-AES256-CCM", true)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-AES128-GCM-SHA256", true)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-AES256-GCM-SHA384", false)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-CHACHA20-POLY1305", false)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.Rsa2048, "ECDHE-RSA-AES128-GCM-SHA256", false)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-AES128-CCM", false)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-AES256-CCM", true)]
     // OpenSSL rates an 8-byte tag at 64 bits of security, which only security level 0 admits.
-    [DataRow(DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-AES128-CCM8:@SECLEVEL=0", false)]
-    [DataRow(DtlsKeyType.EcdsaP256, "ECDHE-ECDSA-AES256-CCM8:@SECLEVEL=0", false)]
+    [DataRow(
+        DtlsProtocols.Dtls12,
+        DtlsKeyType.EcdsaP256,
+        "ECDHE-ECDSA-AES128-CCM8:@SECLEVEL=0",
+        false
+    )]
+    [DataRow(
+        DtlsProtocols.Dtls12,
+        DtlsKeyType.EcdsaP256,
+        "ECDHE-ECDSA-AES256-CCM8:@SECLEVEL=0",
+        false
+    )]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.EcdsaP256, "TLS_AES_128_GCM_SHA256", true)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.EcdsaP384, "TLS_AES_256_GCM_SHA384", false)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.Rsa2048, "TLS_CHACHA20_POLY1305_SHA256", false)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.EcdsaP256, "TLS_AES_128_CCM_SHA256", true)]
     public async Task Connect_ToOpenSslServer_AgreesOnKeys(
+        DtlsProtocols version,
         DtlsKeyType keyType,
         string cipher,
         bool smallDatagrams
@@ -56,12 +72,11 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         using CertificatePair certificates = new(keyType);
         using PemFiles pem = await PemFiles.WriteAsync(certificates.Server, Token);
         int port = Loopback.FreePort();
-        using var server = PeerProcess.Start(
-            Log,
-            _openSsl,
+        using PeerProcess server = await StartAsync(
+            version,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"s_server -dtls1_2 -accept 127.0.0.1:{port} -cert {pem.Certificate} -key {pem.Key} -cipher {cipher} "
+                $"s_server -accept 127.0.0.1:{port} -cert {pem.Certificate} -key {pem.Key} {Suites(version, cipher)} "
                     + $"-use_srtp SRTP_AEAD_AES_128_GCM:SRTP_AES128_CM_SHA1_80 -keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength} "
                     + $"-Verify 1 -mtu {(smallDatagrams ? 300 : 1400)}"
             )
@@ -77,7 +92,7 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         options.CipherSuites =
         [
             .. Enum.GetValues<TlsCipherSuite>()
-                .Where(static s => s.ToString().StartsWith("TLS_ECDHE_", StringComparison.Ordinal)),
+                .Where(static s => s.ToString().StartsWith("TLS_", StringComparison.Ordinal)),
         ];
         await using DtlsConnection connection = await ConnectAsync(transport, options);
 
@@ -87,10 +102,14 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
     }
 
     [TestMethod]
-    [DataRow(DtlsKeyType.EcdsaP256, true)]
-    [DataRow(DtlsKeyType.EcdsaP384, false)]
-    [DataRow(DtlsKeyType.Rsa2048, true)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.EcdsaP256, true)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.EcdsaP384, false)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.Rsa2048, true)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.EcdsaP256, true)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.EcdsaP384, false)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.Rsa2048, true)]
     public async Task Accept_FromOpenSslClient_AgreesOnKeys(
+        DtlsProtocols version,
         DtlsKeyType keyType,
         bool cookieExchange
     )
@@ -99,26 +118,30 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         DtlsServerConnectionOptions options = certificates.ServerOptions();
         options.CookieExchange = cookieExchange;
 
-        await AcceptAsync(_openSsl, certificates, options);
+        await AcceptAsync(version, _openSsl, certificates, options);
     }
 
     // OpenSSL's server sends an identity hint only when told to.
     [TestMethod]
     [OSCondition(OperatingSystems.Linux | OperatingSystems.OSX)]
-    [DataRow("ECDHE-PSK-CHACHA20-POLY1305", false)]
-    [DataRow("ECDHE-PSK-CHACHA20-POLY1305", true)]
-    [DataRow("PSK-AES128-GCM-SHA256", false)]
-    [DataRow("PSK-AES256-GCM-SHA384", true)]
-    public async Task Connect_ToOpenSslServerWithPreSharedKey_AgreesOnKeys(string cipher, bool hint)
+    [DataRow(DtlsProtocols.Dtls12, "ECDHE-PSK-CHACHA20-POLY1305", false)]
+    [DataRow(DtlsProtocols.Dtls12, "ECDHE-PSK-CHACHA20-POLY1305", true)]
+    [DataRow(DtlsProtocols.Dtls12, "PSK-AES128-GCM-SHA256", false)]
+    [DataRow(DtlsProtocols.Dtls12, "PSK-AES256-GCM-SHA384", true)]
+    [DataRow(DtlsProtocols.Dtls13, "TLS_AES_128_GCM_SHA256", false)]
+    public async Task Connect_ToOpenSslServerWithPreSharedKey_AgreesOnKeys(
+        DtlsProtocols version,
+        string cipher,
+        bool hint
+    )
     {
         int port = Loopback.FreePort();
-        using var server = PeerProcess.Start(
-            Log,
-            _openSsl,
+        using PeerProcess server = await StartAsync(
+            version,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"s_server -dtls1_2 -accept 127.0.0.1:{port} -nocert -psk {PskHex} -psk_identity {PskIdentity} "
-                    + $"-cipher {cipher} {(hint ? "-psk_hint anyone" : "")} "
+                $"s_server -accept 127.0.0.1:{port} -nocert -psk {PskHex} -psk_identity {PskIdentity} "
+                    + $"{Suites(version, cipher)} {(hint ? "-psk_hint anyone" : "")} "
                     + $"-keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
             )
         );
@@ -144,19 +167,22 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
     }
 
     [TestMethod]
-    [DataRow("ECDHE-PSK-CHACHA20-POLY1305")]
-    [DataRow("PSK-AES128-GCM-SHA256")]
-    [DataRow("PSK-CHACHA20-POLY1305")]
-    public async Task Accept_FromOpenSslClientWithPreSharedKey_AgreesOnKeys(string cipher)
+    [DataRow(DtlsProtocols.Dtls12, "ECDHE-PSK-CHACHA20-POLY1305")]
+    [DataRow(DtlsProtocols.Dtls12, "PSK-AES128-GCM-SHA256")]
+    [DataRow(DtlsProtocols.Dtls12, "PSK-CHACHA20-POLY1305")]
+    [DataRow(DtlsProtocols.Dtls13, "TLS_AES_128_GCM_SHA256")]
+    public async Task Accept_FromOpenSslClientWithPreSharedKey_AgreesOnKeys(
+        DtlsProtocols version,
+        string cipher
+    )
     {
         using ListeningTransport transport = new();
-        using var client = PeerProcess.Start(
-            Log,
-            _openSsl,
+        using PeerProcess client = await StartAsync(
+            version,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"s_client -dtls1_2 -connect 127.0.0.1:{transport.Port} -psk {PskHex} -psk_identity {PskIdentity} "
-                    + $"-cipher {cipher} -keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
+                $"s_client -connect 127.0.0.1:{transport.Port} -psk {PskHex} -psk_identity {PskIdentity} "
+                    + $"{Suites(version, cipher)} -keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
             )
         );
         await using DtlsConnection connection = await AcceptAsync(
@@ -174,20 +200,99 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         await client.WaitForAsync("to-openssl", Token);
     }
 
+    [TestMethod]
+    [OSCondition(OperatingSystems.Linux | OperatingSystems.OSX)]
+    [DataRow(DtlsProtocols.Dtls12)]
+    [DataRow(DtlsProtocols.Dtls13)]
+    public async Task Connect_ToOpenSslServerWithRawPublicKeys_AgreesOnKeys(DtlsProtocols version)
+    {
+        using CertificatePair certificates = new();
+        using PemFiles own = await PemFiles.WriteAsync(certificates.Client, Token);
+        using PemFiles peer = await PemFiles.WriteAsync(certificates.Server, Token);
+        int port = Loopback.FreePort();
+        using PeerProcess server = await StartAsync(
+            version,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"s_server -accept 127.0.0.1:{port} -cert {peer.Certificate} -key {peer.Key} "
+                    + $"-enable_server_rpk -enable_client_rpk -Verify 1 -verify_return_error -expected-rpks {own.PublicKey} "
+                    + $"-keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
+            )
+        );
+        await server.WaitForAsync("ACCEPT", Token);
+
+        using ECDsa? key = certificates.Client.GetECDsaPrivateKey();
+        using var transport = UdpDatagramTransport.Connect(Loopback.At(port));
+        await using DtlsConnection connection = await ConnectAsync(
+            transport,
+            new DtlsClientConnectionOptions
+            {
+                AuthenticationKey = key,
+                RemotePublicKeyValidationCallback = Only(certificates.Server),
+            }
+        );
+
+        Assert.IsNull(connection.RemoteCertificate);
+        await AssertSameKeysAsync(connection, server);
+    }
+
+    [TestMethod]
+    [DataRow(DtlsProtocols.Dtls12, true)]
+    [DataRow(DtlsProtocols.Dtls12, false)]
+    [DataRow(DtlsProtocols.Dtls13, true)]
+    [DataRow(DtlsProtocols.Dtls13, false)]
+    public async Task Accept_FromOpenSslClientWithRawPublicKeys_AgreesOnKeys(
+        DtlsProtocols version,
+        bool cookieExchange
+    )
+    {
+        using CertificatePair certificates = new();
+        using PemFiles own = await PemFiles.WriteAsync(certificates.Server, Token);
+        using PemFiles peer = await PemFiles.WriteAsync(certificates.Client, Token);
+        using ListeningTransport transport = new();
+        using PeerProcess client = await StartAsync(
+            version,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"s_client -connect 127.0.0.1:{transport.Port} -cert {peer.Certificate} -key {peer.Key} "
+                    + $"-enable_server_rpk -enable_client_rpk -verify_return_error -expected-rpks {own.PublicKey} "
+                    + $"-keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
+            )
+        );
+        using ECDsa? key = certificates.Server.GetECDsaPrivateKey();
+        await using DtlsConnection connection = await AcceptAsync(
+            transport,
+            new DtlsServerConnectionOptions
+            {
+                ServerAuthenticationOptions = new SslServerAuthenticationOptions
+                {
+                    ClientCertificateRequired = true,
+                },
+                AuthenticationKey = key,
+                RemotePublicKeyValidationCallback = Only(certificates.Client),
+                CookieExchange = cookieExchange,
+            }
+        );
+
+        Assert.IsNull(connection.RemoteCertificate);
+        await AssertSameKeysAsync(connection, client);
+    }
+
     // The second connection resumes the session of the first (RFC 5077).
     [TestMethod]
     [OSCondition(OperatingSystems.Linux | OperatingSystems.OSX)]
-    public async Task Connect_ToOpenSslServerAgain_ResumesTheSession()
+    [DataRow(DtlsProtocols.Dtls12)]
+    [DataRow(DtlsProtocols.Dtls13)]
+    public async Task Connect_ToOpenSslServerAgain_ResumesTheSession(DtlsProtocols version)
     {
         using CertificatePair certificates = new();
         using PemFiles pem = await PemFiles.WriteAsync(certificates.Server, Token);
         int port = Loopback.FreePort();
-        using var server = PeerProcess.Start(
-            Log,
-            _openSsl,
+        using PeerProcess server = await StartAsync(
+            version,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"s_server -dtls1_2 -accept 127.0.0.1:{port} -cert {pem.Certificate} -key {pem.Key}"
+                $"s_server -accept 127.0.0.1:{port} -cert {pem.Certificate} -key {pem.Key}"
             )
         );
         await server.WaitForAsync("ACCEPT", Token);
@@ -208,7 +313,9 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
     }
 
     [TestMethod]
-    public async Task Accept_FromOpenSslClientAgain_ResumesTheSession()
+    [DataRow(DtlsProtocols.Dtls12)]
+    [DataRow(DtlsProtocols.Dtls13)]
+    public async Task Accept_FromOpenSslClientAgain_ResumesTheSession(DtlsProtocols version)
     {
         using CertificatePair certificates = new();
         using PemFiles pem = await PemFiles.WriteAsync(certificates.Client, Token);
@@ -216,8 +323,22 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         string session = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
         try
         {
-            await AcceptAsync(certificates, tickets, pem, $"-sess_out {session}", resumed: false);
-            await AcceptAsync(certificates, tickets, pem, $"-sess_in {session}", resumed: true);
+            await AcceptAsync(
+                version,
+                certificates,
+                tickets,
+                pem,
+                $"-sess_out {session}",
+                resumed: false
+            );
+            await AcceptAsync(
+                version,
+                certificates,
+                tickets,
+                pem,
+                $"-sess_in {session}",
+                resumed: true
+            );
         }
         finally
         {
@@ -242,7 +363,7 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
 
         AuthenticationException error = await Assert.ThrowsExactlyAsync<AuthenticationException>(
             () =>
-                AcceptAsync(LibreSsl, certificates, options)
+                AcceptAsync(DtlsProtocols.Dtls12, LibreSsl, certificates, options)
         );
         Assert.AreEqual(
             DtlsAlert.HandshakeFailure,
@@ -250,25 +371,40 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         );
 
         options.RequireExtendedMasterSecret = false;
-        await AcceptAsync(LibreSsl, certificates, options);
+        await AcceptAsync(DtlsProtocols.Dtls12, LibreSsl, certificates, options);
     }
+
+    private static Func<PublicKey, bool> Only(X509Certificate2 certificate) =>
+        key =>
+            key.ExportSubjectPublicKeyInfo()
+                .AsSpan()
+                .SequenceEqual(certificate.PublicKey.ExportSubjectPublicKeyInfo());
 
     private static TlsCipherSuite[] PskSuites() =>
         [
             .. Enum.GetValues<TlsCipherSuite>()
-                .Where(static s => s.ToString().Contains("PSK_", StringComparison.Ordinal)),
+                .Where(static s =>
+                    s.ToString().Contains("PSK_", StringComparison.Ordinal)
+                    || s == TlsCipherSuite.TLS_AES_128_GCM_SHA256
+                ),
         ];
+
+    // OpenSSL names the suites of the two versions in separate options.
+    private static string Suites(DtlsProtocols version, string suites) =>
+        (version == DtlsProtocols.Dtls13 ? "-ciphersuites " : "-cipher ") + suites;
 
     private static string? Homebrew() =>
         OperatingSystem.IsMacOS()
             ? new[]
             {
+                "/opt/homebrew/opt/openssl/bin/openssl",
                 "/opt/homebrew/opt/openssl@3/bin/openssl",
                 "/usr/local/opt/openssl@3/bin/openssl",
             }.FirstOrDefault(File.Exists)
             : null;
 
     private async Task AcceptAsync(
+        DtlsProtocols version,
         string program,
         CertificatePair certificates,
         DtlsServerConnectionOptions options
@@ -276,14 +412,14 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
     {
         using PemFiles pem = await PemFiles.WriteAsync(certificates.Client, Token);
         using ListeningTransport transport = new();
-        using var client = PeerProcess.Start(
-            Log,
-            program,
+        using PeerProcess client = await StartAsync(
+            version,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"s_client -dtls1_2 -connect 127.0.0.1:{transport.Port} -cert {pem.Certificate} -key {pem.Key} "
+                $"s_client -connect 127.0.0.1:{transport.Port} -cert {pem.Certificate} -key {pem.Key} "
                     + $"-use_srtp SRTP_AES128_CM_SHA1_80 -keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
-            )
+            ),
+            program
         );
         await using DtlsConnection connection = await AcceptAsync(transport, options);
 
@@ -292,6 +428,27 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         await client.WaitForAsync("to-openssl", Token);
         await client.WriteLineAsync("to-dtls", Token);
         Assert.StartsWith("to-dtls", await ReceiveTextAsync(connection));
+    }
+
+    // Runs s_server or s_client in one version. DTLS 1.3 came with OpenSSL 4.
+    private async Task<PeerProcess> StartAsync(
+        DtlsProtocols version,
+        string arguments,
+        string? program = null
+    )
+    {
+        program ??= _openSsl;
+        if (version == DtlsProtocols.Dtls13)
+        {
+            using var help = PeerProcess.Start(Log, program, "s_client -help");
+            if (!(await help.ReadToEndAsync(Token)).Contains("-dtls1_3", StringComparison.Ordinal))
+            {
+                Assert.Inconclusive("This OpenSSL has no DTLS 1.3.");
+            }
+        }
+
+        string option = version == DtlsProtocols.Dtls13 ? " -dtls1_3" : " -dtls1_2";
+        return PeerProcess.Start(Log, program, arguments + option);
     }
 
     private async Task AssertAgreesAsync(
@@ -303,12 +460,19 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         Assert.IsNotNull(connection.SrtpKeyingMaterial);
         Assert.AreEqual(profile, connection.SrtpKeyingMaterial.Profile);
 
-        // RFC 9325 section 4.2.1: both sides prefer X25519.
-        Assert.AreEqual(DtlsNamedGroup.X25519, connection.NegotiatedGroup);
+        // RFC 9325 section 4.2.1: both sides prefer X25519, and in DTLS 1.3 its hybrid where the platform has it.
+        Assert.IsTrue(
+            connection.NegotiatedGroup == DtlsNamedGroup.X25519
+                || (
+                    connection.NegotiatedProtocol == DtlsProtocols.Dtls13
+                    && connection.NegotiatedGroup == DtlsNamedGroup.X25519MLKem768
+                )
+        );
         await AssertSameKeysAsync(connection, peer);
     }
 
     private async Task AcceptAsync(
+        DtlsProtocols version,
         CertificatePair certificates,
         DtlsSessionTickets tickets,
         PemFiles pem,
@@ -317,12 +481,11 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
     )
     {
         using ListeningTransport transport = new();
-        using var client = PeerProcess.Start(
-            Log,
-            _openSsl,
+        using PeerProcess client = await StartAsync(
+            version,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"s_client -dtls1_2 -connect 127.0.0.1:{transport.Port} -cert {pem.Certificate} -key {pem.Key} {session}"
+                $"s_client -connect 127.0.0.1:{transport.Port} -cert {pem.Certificate} -key {pem.Key} {session}"
             )
         );
         DtlsServerConnectionOptions options = certificates.ServerOptions();
@@ -335,7 +498,7 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         Assert.AreEqual(certificates.Client.Thumbprint, connection.RemoteCertificate.Thumbprint);
         await SendTextAsync(connection, "to-openssl\n");
         await client.WaitForAsync("to-openssl", Token);
-        await client.WaitForAsync(resumed ? "Reused, TLSv1.2" : "New, TLSv1.2", Token);
+        await client.WaitForAsync(resumed ? "Reused, TLSv1." : "New, TLSv1.", Token);
     }
 
     private async Task AssertSameKeysAsync(DtlsConnection connection, PeerProcess peer) =>
