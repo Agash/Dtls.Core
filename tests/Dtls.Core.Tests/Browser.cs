@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -64,21 +63,7 @@ internal sealed class Browser : IAsyncDisposable
         }
 
         var posts = Channel.CreateUnbounded<BrowserPost>();
-        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
-        _ = builder.Logging.ClearProviders();
-        _ = builder.WebHost.UseUrls(
-            string.Create(CultureInfo.InvariantCulture, $"http://127.0.0.1:{PagePort()}")
-        );
-        WebApplication server = builder.Build();
-        _ = server.MapGet("/", () => Results.Content(page, "text/html; charset=utf-8"));
-        _ = server.MapPost("/", async (HttpRequest request) =>
-        {
-            using StreamReader reader = new(request.Body);
-            BrowserPost post = new(await reader.ReadToEndAsync(request.HttpContext.RequestAborted));
-            await posts.Writer.WriteAsync(post, request.HttpContext.RequestAborted);
-            return await post.Answered.WaitAsync(request.HttpContext.RequestAborted);
-        });
-        await server.StartAsync(token);
+        WebApplication server = await ServeAsync(page, posts.Writer, token);
         return new Browser(
             server,
             posts.Reader,
@@ -112,16 +97,38 @@ internal sealed class Browser : IAsyncDisposable
         }
     }
 
-    // Browsers refuse pages on the ports of other protocols, 6697 of IRC for one; the last of them is 10080.
-    private static int PagePort()
+    // Browsers refuse pages on the ports of other protocols, 6697 of IRC for one; the last of them is 10080. The
+    // system hands out the port, since it keeps some of them for others.
+    private static async Task<WebApplication> ServeAsync(
+        string page,
+        ChannelWriter<BrowserPost> posts,
+        CancellationToken token
+    )
     {
-        int port;
-        do
+        while (true)
         {
-            port = Loopback.FreePort();
-        } while (port <= 10080);
+            WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+            _ = builder.Logging.ClearProviders();
+            _ = builder.WebHost.UseUrls("http://127.0.0.1:0");
+            WebApplication server = builder.Build();
+            _ = server.MapGet("/", () => Results.Content(page, "text/html; charset=utf-8"));
+            _ = server.MapPost("/", async (HttpRequest request) =>
+            {
+                using StreamReader reader = new(request.Body);
+                BrowserPost post = new(
+                    await reader.ReadToEndAsync(request.HttpContext.RequestAborted)
+                );
+                await posts.WriteAsync(post, request.HttpContext.RequestAborted);
+                return await post.Answered.WaitAsync(request.HttpContext.RequestAborted);
+            });
+            await server.StartAsync(token);
+            if (new Uri(server.Urls.Single()).Port > 10080)
+            {
+                return server;
+            }
 
-        return port;
+            await server.DisposeAsync();
+        }
     }
 
     private static string? Find(string name)
