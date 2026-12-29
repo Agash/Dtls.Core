@@ -44,7 +44,8 @@ public sealed class DtlsConnection : IAsyncDisposable
 
     private readonly Lock _lock = new();
     private readonly ProtocolSettings _settings;
-    private readonly DtlsProtocol _protocol;
+    private readonly Association _association;
+    private readonly ILogger _logger;
     private readonly IDatagramTransport _transport;
     private readonly ITimer _timer;
     private readonly CancellationTokenSource _stop = new();
@@ -62,11 +63,8 @@ public sealed class DtlsConnection : IAsyncDisposable
     {
         _transport = transport;
         _settings = settings;
-        _protocol = new DtlsProtocol(
-            settings,
-            this,
-            settings.LoggerFactory.CreateLogger<DtlsConnection>()
-        );
+        _logger = settings.LoggerFactory.CreateLogger<DtlsConnection>();
+        _association = new Association(new HandshakeContext(settings, this, _logger));
         _received = Channel.CreateBounded<ReceivedRecord>(
             new BoundedChannelOptions(settings.ReceiveQueueCapacity)
             {
@@ -83,26 +81,26 @@ public sealed class DtlsConnection : IAsyncDisposable
     }
 
     /// <summary>The peer's certificate, which the handshake validated.</summary>
-    public X509Certificate2? RemoteCertificate => _protocol.RemoteCertificate;
+    public X509Certificate2? RemoteCertificate => _association.Negotiated.RemoteCertificate;
 
     /// <summary>The DTLS version the handshake settled on.</summary>
-    public DtlsProtocols NegotiatedProtocol => _protocol.NegotiatedProtocol;
+    public DtlsProtocols NegotiatedProtocol => _association.Negotiated.Version;
 
     /// <summary>The cipher suite the handshake chose.</summary>
-    public TlsCipherSuite NegotiatedCipherSuite => _protocol.NegotiatedCipherSuite;
+    public TlsCipherSuite NegotiatedCipherSuite => _association.Negotiated.CipherSuite.Suite;
 
-    // The group the key exchange ran on.
-    internal Handshake.NamedGroup NegotiatedGroup => _protocol.NegotiatedGroup;
+    /// <summary>The group the key exchange ran on.</summary>
+    public DtlsNamedGroup NegotiatedGroup => _association.Negotiated.Group;
 
     /// <summary>The application protocol ALPN chose; default when none was negotiated.</summary>
     public SslApplicationProtocol NegotiatedApplicationProtocol =>
-        _protocol.NegotiatedApplicationProtocol;
+        _association.Negotiated.ApplicationProtocol;
 
     /// <summary>
     /// The SRTP master keys and salts (RFC 5764 §4.2) when the options asked for DTLS-SRTP; null
     /// otherwise.
     /// </summary>
-    public SrtpKeyingMaterial? SrtpKeyingMaterial => _protocol.SrtpKeyingMaterial;
+    public SrtpKeyingMaterial? SrtpKeyingMaterial => _association.SrtpKeyingMaterial;
 
     /// <summary>
     /// The most application data one <see cref="SendAsync"/> carries: the datagram limit less the
@@ -114,7 +112,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             lock (_lock)
             {
-                return _protocol.MaximumApplicationDataSize;
+                return _association.MaximumApplicationDataSize;
             }
         }
     }
@@ -129,7 +127,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             lock (_lock)
             {
-                return _protocol.RemoteConnectionId;
+                return _association.ConnectionIds.Remote;
             }
         }
     }
@@ -144,7 +142,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             lock (_lock)
             {
-                return _protocol.LocalConnectionId;
+                return _association.ConnectionIds.Local;
             }
         }
     }
@@ -159,7 +157,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             lock (_lock)
             {
-                return _protocol.PeerRecordSizeLimit;
+                return _association.PeerRecordSizeLimit;
             }
         }
     }
@@ -171,7 +169,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             lock (_lock)
             {
-                return _protocol.Statistics with
+                return _association.Statistics with
                 {
                     ApplicationRecordsDropped = Interlocked.Read(ref _applicationDropped),
                 };
@@ -191,7 +189,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             lock (_lock)
             {
-                return _protocol.MaximumDatagramSize;
+                return _association.MaximumDatagramSize;
             }
         }
         set
@@ -200,7 +198,7 @@ public sealed class DtlsConnection : IAsyncDisposable
             ArgumentOutOfRangeException.ThrowIfGreaterThan(value, 65507);
             lock (_lock)
             {
-                _protocol.SetMaximumDatagramSize(value);
+                _association.MaximumDatagramSize = value;
             }
         }
     }
@@ -262,7 +260,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         lock (_lock)
         {
             ThrowIfUnusable();
-            _protocol.Send(data.Span);
+            _association.Send(data.Span);
         }
 
         await FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -270,9 +268,9 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             // The record went out before anything that happened during the flush. A close_notify
             // that arrived meanwhile does not unsend it; a failure does say the transport broke.
-            if (_protocol.State == ProtocolState.Failed)
+            if (_association.State == AssociationState.Failed)
             {
-                ExceptionDispatchInfo.Throw(_protocol.Error!);
+                ExceptionDispatchInfo.Throw(_association.Error!);
             }
         }
     }
@@ -360,7 +358,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             lock (_lock)
             {
-                return _protocol.SpareConnectionIds;
+                return _association.ConnectionIds.Spares;
             }
         }
     }
@@ -386,7 +384,7 @@ public sealed class DtlsConnection : IAsyncDisposable
     {
         lock (_lock)
         {
-            _protocol.IssueConnectionIds(count, useImmediately);
+            _association.ConnectionIds.Issue(count, useImmediately);
             Observe();
         }
 
@@ -411,7 +409,7 @@ public sealed class DtlsConnection : IAsyncDisposable
     {
         lock (_lock)
         {
-            _protocol.RequestConnectionIds(count);
+            _association.ConnectionIds.Request(count);
             Observe();
         }
 
@@ -427,59 +425,27 @@ public sealed class DtlsConnection : IAsyncDisposable
     {
         lock (_lock)
         {
-            return _protocol.TryUseNextConnectionId();
+            return _association.ConnectionIds.TryUseNext();
         }
     }
 
-    // For tests: a DTLS 1.3 KeyUpdate, asking the peer to update its keys too.
-    internal async ValueTask RequestKeyUpdateAsync()
+    /// <summary>
+    /// Moves both directions to new keys (DTLS 1.3 KeyUpdate, RFC 9147 section 8). The connection does this by itself
+    /// before a key has protected as many records as it may; calling it bounds what one key protects further. Nothing
+    /// is sent when an update is already under way.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels sending.</param>
+    /// <returns>A task that completes once the message is handed to the transport.</returns>
+    /// <exception cref="InvalidOperationException">The connection is not an open DTLS 1.3 one.</exception>
+    public async ValueTask UpdateKeysAsync(CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
-            _protocol.RequestKeyUpdate();
+            _association.UpdateKeys();
             Observe();
         }
 
-        await FlushAsync(CancellationToken.None).ConfigureAwait(false);
-    }
-
-    // For tests: lowers the records one key may protect, and the records that may fail under one key.
-    internal void SetAeadLimitsForTest(ulong records, long failures)
-    {
-        lock (_lock)
-        {
-            _protocol.RecordLimitForTest = records;
-            _protocol.IntegrityLimitForTest = failures;
-        }
-    }
-
-    // For tests: the current read and write epochs.
-    internal (ushort Read, ushort Write) Epochs
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _protocol.Epochs;
-            }
-        }
-    }
-
-    // For tests: whether the connection failed.
-    internal bool IsFailed => _protocol.State == ProtocolState.Failed;
-
-    // For tests: whether both sides agreed on the return routability check.
-    internal bool ReturnRoutabilityCheckAgreed => _protocol.ReturnRoutabilityCheckAgreed;
-
-    // For tests: sends a handshake message in an epoch the protocol would not choose.
-    internal async ValueTask SendHandshakeForTestAsync(ushort epoch, byte type, byte[] body)
-    {
-        lock (_lock)
-        {
-            _protocol.SendHandshakeForTest(epoch, type, body);
-        }
-
-        await FlushAsync(CancellationToken.None).ConfigureAwait(false);
+        await FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -494,22 +460,11 @@ public sealed class DtlsConnection : IAsyncDisposable
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _protocol.Shutdown();
+            _association.Shutdown();
             Observe();
         }
 
         await FlushAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    // For tests: sends an alert at a level the protocol would not choose.
-    internal async ValueTask SendAlertForTestAsync(DtlsAlert alert, bool fatal)
-    {
-        lock (_lock)
-        {
-            _protocol.SendAlertForTest(alert, fatal);
-        }
-
-        await FlushAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Closes the connection, telling the peer with a close_notify alert.</summary>
@@ -520,7 +475,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _protocol.Close();
+            _association.Close();
             Observe();
         }
 
@@ -538,7 +493,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                 return;
             }
 
-            _protocol.Close();
+            _association.Close();
             Observe();
         }
 
@@ -555,7 +510,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                 record.Return();
             }
 
-            _protocol.Dispose();
+            _association.Dispose();
         }
 
         _stop.Dispose();
@@ -573,7 +528,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             lock (connection._lock)
             {
-                connection._protocol.Start();
+                connection._association.Start();
                 connection.Observe();
             }
 
@@ -605,7 +560,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                 lock (_lock)
                 {
                     _applicationData.Clear();
-                    _protocol.Receive(buffer.AsSpan(0, length), _applicationData);
+                    _association.Receive(buffer.AsSpan(0, length), _applicationData);
                     sender = FollowPeer();
                     foreach (Range range in _applicationData)
                     {
@@ -617,7 +572,10 @@ public sealed class DtlsConnection : IAsyncDisposable
                     }
 
                     Observe();
-                    open = _protocol.State is ProtocolState.Handshaking or ProtocolState.Connected;
+                    open =
+                        _association.State
+                            is AssociationState.Handshaking
+                                or AssociationState.Connected;
                 }
 
                 await ReplyToSenderAsync(sender, stop).ConfigureAwait(false);
@@ -638,7 +596,7 @@ public sealed class DtlsConnection : IAsyncDisposable
             // connection, which records and logs the error and hands it to the application.
             lock (_lock)
             {
-                _protocol.Abort(error);
+                _association.Abort(error);
                 Observe();
             }
         }
@@ -660,24 +618,20 @@ public sealed class DtlsConnection : IAsyncDisposable
             return null;
         }
 
-        if (_protocol.PeerMayHaveMoved && mobile.LastSenderMoved)
+        if (_association.PeerMayHaveMoved && mobile.LastSenderMoved)
         {
             if (_settings.PeerAddressValidation == DtlsPeerAddressValidation.Application)
             {
                 Follow(mobile);
             }
-            else if (_protocol.ReturnRoutabilityCheckAgreed)
-            {
-                _ = _protocol.ChallengePath();
-            }
-            else if (!_warnedPeerNotFollowed)
+            else if (!_association.TryChallengePath() && !_warnedPeerNotFollowed)
             {
                 _warnedPeerNotFollowed = true;
-                _protocol.LogPeerNotFollowed();
+                _logger.PeerNotFollowed();
             }
         }
 
-        if (_protocol.TakePathValidated())
+        if (_association.TakePathValidated())
         {
             Follow(mobile);
         }
@@ -688,7 +642,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         {
             if (mobile.FollowLastSender())
             {
-                _protocol.LogPeerMoved(mobile.LastSender?.ToString() ?? mobile.GetType().Name);
+                _logger.PeerMoved(mobile.LastSender?.ToString() ?? mobile.GetType().Name);
             }
         }
     }
@@ -705,7 +659,7 @@ public sealed class DtlsConnection : IAsyncDisposable
             OutgoingDatagram datagram;
             lock (_lock)
             {
-                if (_disposed || !_protocol.TryDequeueToSender(out datagram))
+                if (_disposed || !_association.TryDequeueToSender(out datagram))
                 {
                     return;
                 }
@@ -742,7 +696,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                 return;
             }
 
-            _protocol.OnTimer();
+            _association.OnTimer();
             Observe();
         }
 
@@ -770,7 +724,7 @@ public sealed class DtlsConnection : IAsyncDisposable
             OutgoingDatagram datagram;
             lock (_lock)
             {
-                if (_disposed || !_protocol.TryDequeue(out datagram))
+                if (_disposed || !_association.TryDequeue(out datagram))
                 {
                     return;
                 }
@@ -787,7 +741,7 @@ public sealed class DtlsConnection : IAsyncDisposable
             {
                 lock (_lock)
                 {
-                    _protocol.Abort(error);
+                    _association.Abort(error);
                     Observe();
                 }
 
@@ -804,28 +758,28 @@ public sealed class DtlsConnection : IAsyncDisposable
     // under the lock.
     private void Observe()
     {
-        switch (_protocol.State)
+        switch (_association.State)
         {
-            case ProtocolState.Connected:
+            case AssociationState.Connected:
                 _ = _handshake.TrySetResult();
-                if (_protocol.ClosedByPeer)
+                if (_association.ClosedByPeer)
                 {
                     // DTLS 1.3 half-close: the peer sends nothing more.
                     _ = _received.Writer.TryComplete();
                 }
 
                 break;
-            case ProtocolState.Failed:
-                Exception error = _protocol.Error!;
+            case AssociationState.Failed:
+                Exception error = _association.Error!;
                 _ = _handshake.TrySetException(HandshakeError(error));
                 _ = _received.Writer.TryComplete(error);
                 break;
-            case ProtocolState.Closed:
+            case AssociationState.Closed:
                 _ = _handshake.TrySetException(
                     HandshakeError(
                         new DtlsException(
                             DtlsAlert.CloseNotify,
-                            _protocol.ClosedByPeer,
+                            _association.ClosedByPeer,
                             "The connection was closed during the handshake."
                         )
                     )
@@ -834,7 +788,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                 break;
         }
 
-        long deadline = _protocol.Deadline;
+        long deadline = _association.Deadline;
         if (deadline == long.MaxValue || _disposed)
         {
             _ = _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -857,18 +811,18 @@ public sealed class DtlsConnection : IAsyncDisposable
     private void ThrowIfUnusable()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        switch (_protocol.State)
+        switch (_association.State)
         {
-            case ProtocolState.Failed:
-                ExceptionDispatchInfo.Throw(_protocol.Error!);
+            case AssociationState.Failed:
+                ExceptionDispatchInfo.Throw(_association.Error!);
                 break;
-            case ProtocolState.Closed:
+            case AssociationState.Closed:
                 throw new DtlsException(
                     DtlsAlert.CloseNotify,
-                    _protocol.ClosedByPeer,
+                    _association.ClosedByPeer,
                     "The DTLS connection is closed."
                 );
-            case ProtocolState.Connected when _protocol.ShutDown:
+            case AssociationState.Connected when _association.HasShutDown:
                 throw new DtlsException(
                     DtlsAlert.CloseNotify,
                     isRemote: false,
@@ -896,7 +850,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _protocol.ExportKeyingMaterial(label, context, useContext, destination);
+            _association.ExportKeyingMaterial(label, context, useContext, destination);
         }
     }
 

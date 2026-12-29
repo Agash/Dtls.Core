@@ -6,7 +6,7 @@ using Dtls.Core.Records;
 namespace Dtls.Core.Tests;
 
 [TestClass]
-public sealed class RecordLayerTests
+public sealed class RecordTests
 {
     [TestMethod]
     [DataRow(TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)]
@@ -24,7 +24,7 @@ public sealed class RecordLayerTests
             Assert.Inconclusive($"{suite} is not supported on this platform.");
         }
 
-        (RecordLayer sender, RecordLayer receiver) = Pair(info);
+        (RecordWriter sender, RecordReader receiver) = Pair(info);
         using (sender)
         using (receiver)
         {
@@ -57,7 +57,7 @@ public sealed class RecordLayerTests
                 out CipherSuiteInfo info
             )
         );
-        (RecordLayer sender, RecordLayer receiver) = Pair(info);
+        (RecordWriter sender, RecordReader receiver) = Pair(info);
         using (sender)
         using (receiver)
         {
@@ -92,12 +92,12 @@ public sealed class RecordLayerTests
             Assert.Inconclusive($"{suite} is not supported on this platform.");
         }
 
-        (RecordLayer sender, RecordLayer receiver) = Pair(info);
+        (RecordWriter sender, RecordReader receiver) = Pair(info);
         using (sender)
         using (receiver)
         {
             Assert.AreEqual(integrityLimit, receiver.IntegrityLimit);
-            Assert.AreEqual(13 + overhead, sender.Overhead(1));
+            Assert.AreEqual(1200 - 13 - overhead, sender.MaximumPlaintext(1));
         }
     }
 
@@ -115,7 +115,7 @@ public sealed class RecordLayerTests
             Assert.Inconclusive("AES-CCM is not supported on this platform.");
         }
 
-        (RecordLayer sender, RecordLayer receiver) = Pair(info);
+        (RecordWriter sender, RecordReader receiver) = Pair(info);
         using (sender)
         using (receiver)
         {
@@ -137,7 +137,7 @@ public sealed class RecordLayerTests
     [TestMethod]
     public void Write_RecordsBeyondTheLimit_StartANewDatagram()
     {
-        using RecordLayer records = new(100);
+        using RecordWriter records = new(100);
         records.Write(ContentType.Handshake, 0, new byte[60]);
         records.Write(ContentType.Handshake, 0, new byte[60]);
 
@@ -146,15 +146,18 @@ public sealed class RecordLayerTests
 
         Assert.HasCount(73, first);
         Assert.HasCount(73, second);
-        Assert.IsFalse(records.TryDequeue(out _));
+        Assert.IsFalse(records.Datagrams.TryDequeue(out _));
     }
 
     [TestMethod]
     public void Write_PastThe48BitSequenceNumber_FailsInsteadOfWrapping()
     {
-        using RecordLayer records = new(1200);
+        using RecordWriter records = new(1200);
         records.AdvanceSequence(0, (1UL << 48) - 1);
-        Assert.AreEqual((1UL << 48) - 1, records.Write(ContentType.Handshake, 0, [1]));
+        Assert.AreEqual(
+            new RecordNumber(0, (1UL << 48) - 1),
+            records.Write(ContentType.Handshake, 0, [1])
+        );
 
         DtlsException error = Assert.ThrowsExactly<DtlsException>(() =>
             records.Write(ContentType.Handshake, 0, [1])
@@ -164,7 +167,7 @@ public sealed class RecordLayerTests
 
     [TestMethod]
     public void NextEpoch_AtTheLast_FailsInsteadOfWrapping() =>
-        Assert.ThrowsExactly<DtlsException>(() => RecordLayer.NextEpoch(ushort.MaxValue));
+        Assert.ThrowsExactly<DtlsException>(() => RecordWriter.NextEpoch(ushort.MaxValue));
 
     [TestMethod]
     public void Read_TamperedRecord_LeavesTheReplayWindowAlone()
@@ -175,7 +178,7 @@ public sealed class RecordLayerTests
                 out CipherSuiteInfo info
             )
         );
-        (RecordLayer sender, RecordLayer receiver) = Pair(info);
+        (RecordWriter sender, RecordReader receiver) = Pair(info);
         using (sender)
         using (receiver)
         {
@@ -195,15 +198,15 @@ public sealed class RecordLayerTests
         }
     }
 
-    private static byte[] Take(RecordLayer records)
+    private static byte[] Take(RecordWriter records)
     {
-        Assert.IsTrue(records.TryDequeue(out OutgoingDatagram datagram));
+        Assert.IsTrue(records.Datagrams.TryDequeue(out OutgoingDatagram datagram));
         byte[] wire = datagram.Memory.ToArray();
         datagram.Return();
         return wire;
     }
 
-    private static (RecordLayer Sender, RecordLayer Receiver) Pair(CipherSuiteInfo info)
+    private static (RecordWriter Sender, RecordReader Receiver) Pair(CipherSuiteInfo info)
     {
         byte[] master = RandomNumberGenerator.GetBytes(48);
         byte[] client = RandomNumberGenerator.GetBytes(32);
@@ -222,10 +225,10 @@ public sealed class RecordLayerTests
         );
         unusedWrite.Dispose();
         unusedRead.Dispose();
-        RecordLayer sender = new(1200);
-        RecordLayer receiver = new(1200);
-        sender.InstallWrite(write);
-        receiver.InstallRead(read);
+        RecordWriter sender = new(1200);
+        RecordReader receiver = new();
+        sender.Install(write);
+        receiver.Install(read);
         return (sender, receiver);
     }
 
@@ -235,8 +238,7 @@ public sealed class RecordLayerTests
 
         public void OnRecord(
             ContentType type,
-            ushort epoch,
-            ulong sequence,
+            RecordNumber number,
             ReadOnlySpan<byte> payload,
             int offset
         )

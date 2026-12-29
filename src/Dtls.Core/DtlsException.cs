@@ -39,8 +39,21 @@ public sealed class DtlsException : IOException
     /// <summary>Whether the peer sent the alert, rather than this side.</summary>
     public bool IsRemote { get; }
 
+    // Whether a forged or corrupted copy of a message can cause this fault. The outcomes of a well-formed negotiation
+    // (no shared version, suite, group or application protocol, or a certificate refused) still end the handshake at
+    // once, as the peer needs to hear.
+    internal bool MayBeForged =>
+        IsMalformed
+        || Alert
+            is DtlsAlert.DecodeError
+                or DtlsAlert.UnexpectedMessage
+                or DtlsAlert.IllegalParameter
+                or DtlsAlert.DecryptError
+                or DtlsAlert.UnsupportedExtension
+                or DtlsAlert.MissingExtension;
+
     // The message was malformed rather than refused on its merits.
-    internal bool IsMalformed { get; private init; }
+    private bool IsMalformed { get; init; }
 
     internal static DtlsException Decode(string what) =>
         new(DtlsAlert.DecodeError, isRemote: false, $"A message could not be decoded: {what}.");

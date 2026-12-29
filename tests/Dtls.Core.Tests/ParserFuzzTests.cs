@@ -69,16 +69,16 @@ public sealed class ParserFuzzTests
         }
     }
 
-    // The record layer drops what it cannot read; nothing a datagram holds makes it throw.
+    // The record reader drops what it cannot read; nothing a datagram holds makes it throw.
     [TestMethod]
     [DataRow(DtlsProtocols.Dtls12)]
     [DataRow(DtlsProtocols.Dtls13)]
-    public async Task RecordLayer_MutatedDatagrams_AreDroppedNotThrown(DtlsProtocols version)
+    public async Task RecordReader_MutatedDatagrams_AreDroppedNotThrown(DtlsProtocols version)
     {
         List<byte[]> datagrams = await CaptureAsync(version);
         Fuzz($"records {version}", datagrams, static input =>
         {
-            using RecordLayer records = new(1500);
+            using RecordReader records = new();
             Discard handler = default;
             records.Read(input, ref handler);
         });
@@ -298,8 +298,7 @@ public sealed class ParserFuzzTests
     {
         public readonly void OnRecord(
             ContentType type,
-            ushort epoch,
-            ulong sequence,
+            RecordNumber number,
             ReadOnlySpan<byte> payload,
             int offset
         ) { }

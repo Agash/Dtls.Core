@@ -45,6 +45,16 @@ internal sealed class Transcript : IDisposable
         _length += 4 + body.Length;
     }
 
+    // Another transcript that starts with the same messages.
+    public Transcript Copy()
+    {
+        Transcript copy = new();
+        copy.Ensure(_length);
+        Bytes.CopyTo(copy._buffer);
+        copy._length = _length;
+        return copy;
+    }
+
     // After a HelloRetryRequest the first ClientHello is replaced by a message_hash message holding its
     // hash (RFC 8446 §4.4.1).
     public void ReplaceWithMessageHash(HashAlgorithmName algorithm)

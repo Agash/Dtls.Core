@@ -26,6 +26,7 @@ Dtls.Core.DtlsAlert.UnsupportedCertificate = 43 -> Dtls.Core.DtlsAlert
 Dtls.Core.DtlsAlert.UnsupportedExtension = 110 -> Dtls.Core.DtlsAlert
 Dtls.Core.DtlsAlert.UserCanceled = 90 -> Dtls.Core.DtlsAlert
 Dtls.Core.DtlsCertificates
+static Dtls.Core.DtlsCertificates.CreateSelfSigned(Dtls.Core.DtlsKeyType keyType = Dtls.Core.DtlsKeyType.EcdsaP256, System.TimeSpan? validity = null, System.TimeProvider? timeProvider = null) -> System.Security.Cryptography.X509Certificates.X509Certificate2!
 Dtls.Core.DtlsClientConnectionOptions
 Dtls.Core.DtlsClientConnectionOptions.ClientAuthenticationOptions.get -> System.Net.Security.SslClientAuthenticationOptions!
 Dtls.Core.DtlsClientConnectionOptions.ClientAuthenticationOptions.set -> void
@@ -33,7 +34,9 @@ Dtls.Core.DtlsClientConnectionOptions.DtlsClientConnectionOptions() -> void
 Dtls.Core.DtlsClientConnectionOptions.SendPostQuantumKeyShare.get -> bool
 Dtls.Core.DtlsClientConnectionOptions.SendPostQuantumKeyShare.set -> void
 Dtls.Core.DtlsConnection
+static Dtls.Core.DtlsConnection.AcceptAsync(Dtls.Core.IDatagramTransport! transport, Dtls.Core.DtlsServerConnectionOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Dtls.Core.DtlsConnection!>
 Dtls.Core.DtlsConnection.CloseAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+static Dtls.Core.DtlsConnection.ConnectAsync(Dtls.Core.IDatagramTransport! transport, Dtls.Core.DtlsClientConnectionOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Dtls.Core.DtlsConnection!>
 Dtls.Core.DtlsConnection.DisposeAsync() -> System.Threading.Tasks.ValueTask
 Dtls.Core.DtlsConnection.ExportKeyingMaterial(string! label, System.ReadOnlySpan<byte> context, System.Span<byte> destination) -> void
 Dtls.Core.DtlsConnection.ExportKeyingMaterial(string! label, System.Span<byte> destination) -> void
@@ -44,6 +47,7 @@ Dtls.Core.DtlsConnection.MaximumDatagramSize.get -> int
 Dtls.Core.DtlsConnection.MaximumDatagramSize.set -> void
 Dtls.Core.DtlsConnection.NegotiatedApplicationProtocol.get -> System.Net.Security.SslApplicationProtocol
 Dtls.Core.DtlsConnection.NegotiatedCipherSuite.get -> System.Net.Security.TlsCipherSuite
+Dtls.Core.DtlsConnection.NegotiatedGroup.get -> Dtls.Core.DtlsNamedGroup
 Dtls.Core.DtlsConnection.NegotiatedProtocol.get -> Dtls.Core.DtlsProtocols
 Dtls.Core.DtlsConnection.PeerRecordSizeLimit.get -> int
 Dtls.Core.DtlsConnection.ReceiveAsync(System.Memory<byte> buffer, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<int>
@@ -56,6 +60,7 @@ Dtls.Core.DtlsConnection.SpareConnectionIds.get -> int
 Dtls.Core.DtlsConnection.SrtpKeyingMaterial.get -> Dtls.Core.SrtpKeyingMaterial?
 Dtls.Core.DtlsConnection.Statistics.get -> Dtls.Core.DtlsConnectionStatistics
 Dtls.Core.DtlsConnection.TryUseNextConnectionId() -> bool
+Dtls.Core.DtlsConnection.UpdateKeysAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Dtls.Core.DtlsConnectionFactory
 Dtls.Core.DtlsConnectionFactory.AcceptAsync(Dtls.Core.IDatagramTransport! transport, Dtls.Core.DtlsServerConnectionOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Dtls.Core.DtlsConnection!>
 Dtls.Core.DtlsConnectionFactory.AcceptAsync(Dtls.Core.IDatagramTransport! transport, string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Dtls.Core.DtlsConnection!>
@@ -118,6 +123,8 @@ Dtls.Core.DtlsConnectionStatistics.RecordsDropped.get -> long
 Dtls.Core.DtlsConnectionStatistics.RecordsDropped.init -> void
 Dtls.Core.DtlsConnectionStatistics.Retransmissions.get -> long
 Dtls.Core.DtlsConnectionStatistics.Retransmissions.init -> void
+static Dtls.Core.DtlsConnectionStatistics.operator !=(Dtls.Core.DtlsConnectionStatistics left, Dtls.Core.DtlsConnectionStatistics right) -> bool
+static Dtls.Core.DtlsConnectionStatistics.operator ==(Dtls.Core.DtlsConnectionStatistics left, Dtls.Core.DtlsConnectionStatistics right) -> bool
 Dtls.Core.DtlsException
 Dtls.Core.DtlsException.Alert.get -> Dtls.Core.DtlsAlert
 Dtls.Core.DtlsException.DtlsException() -> void
@@ -128,7 +135,9 @@ Dtls.Core.DtlsException.IsRemote.get -> bool
 Dtls.Core.DtlsFingerprint
 Dtls.Core.DtlsFingerprint.Algorithm.get -> System.Security.Cryptography.HashAlgorithmName
 Dtls.Core.DtlsFingerprint.Algorithm.init -> void
+static Dtls.Core.DtlsFingerprint.Compute(System.Security.Cryptography.X509Certificates.X509Certificate2! certificate, System.Security.Cryptography.HashAlgorithmName? algorithm = null) -> Dtls.Core.DtlsFingerprint
 Dtls.Core.DtlsFingerprint.CreateValidationCallback() -> System.Net.Security.RemoteCertificateValidationCallback!
+static Dtls.Core.DtlsFingerprint.CreateValidationCallback(System.Collections.Generic.IEnumerable<Dtls.Core.DtlsFingerprint>! fingerprints) -> System.Net.Security.RemoteCertificateValidationCallback!
 Dtls.Core.DtlsFingerprint.Deconstruct(out System.Security.Cryptography.HashAlgorithmName Algorithm, out System.Collections.Immutable.ImmutableArray<byte> Hash) -> void
 Dtls.Core.DtlsFingerprint.DtlsFingerprint() -> void
 Dtls.Core.DtlsFingerprint.DtlsFingerprint(System.Security.Cryptography.HashAlgorithmName Algorithm, System.Collections.Immutable.ImmutableArray<byte> Hash) -> void
@@ -136,10 +145,20 @@ Dtls.Core.DtlsFingerprint.Equals(Dtls.Core.DtlsFingerprint other) -> bool
 Dtls.Core.DtlsFingerprint.Hash.get -> System.Collections.Immutable.ImmutableArray<byte>
 Dtls.Core.DtlsFingerprint.Hash.init -> void
 Dtls.Core.DtlsFingerprint.Matches(System.Security.Cryptography.X509Certificates.X509Certificate2! certificate) -> bool
+static Dtls.Core.DtlsFingerprint.Parse(string! value) -> Dtls.Core.DtlsFingerprint
+static Dtls.Core.DtlsFingerprint.TryParse(string? value, out Dtls.Core.DtlsFingerprint fingerprint) -> bool
+static Dtls.Core.DtlsFingerprint.operator !=(Dtls.Core.DtlsFingerprint left, Dtls.Core.DtlsFingerprint right) -> bool
+static Dtls.Core.DtlsFingerprint.operator ==(Dtls.Core.DtlsFingerprint left, Dtls.Core.DtlsFingerprint right) -> bool
 Dtls.Core.DtlsKeyType
 Dtls.Core.DtlsKeyType.EcdsaP256 = 0 -> Dtls.Core.DtlsKeyType
 Dtls.Core.DtlsKeyType.EcdsaP384 = 1 -> Dtls.Core.DtlsKeyType
 Dtls.Core.DtlsKeyType.Rsa2048 = 2 -> Dtls.Core.DtlsKeyType
+Dtls.Core.DtlsNamedGroup
+Dtls.Core.DtlsNamedGroup.None = 0 -> Dtls.Core.DtlsNamedGroup
+Dtls.Core.DtlsNamedGroup.Secp256r1 = 23 -> Dtls.Core.DtlsNamedGroup
+Dtls.Core.DtlsNamedGroup.Secp384r1 = 24 -> Dtls.Core.DtlsNamedGroup
+Dtls.Core.DtlsNamedGroup.X25519 = 29 -> Dtls.Core.DtlsNamedGroup
+Dtls.Core.DtlsNamedGroup.X25519MLKem768 = 4588 -> Dtls.Core.DtlsNamedGroup
 Dtls.Core.DtlsPeerAddressValidation
 Dtls.Core.DtlsPeerAddressValidation.Application = 1 -> Dtls.Core.DtlsPeerAddressValidation
 Dtls.Core.DtlsPeerAddressValidation.ReturnRoutabilityCheck = 0 -> Dtls.Core.DtlsPeerAddressValidation
@@ -176,14 +195,19 @@ Dtls.Core.SrtpKeyingMaterial.ServerMasterKey.init -> void
 Dtls.Core.SrtpKeyingMaterial.ServerMasterSalt.get -> System.ReadOnlyMemory<byte>
 Dtls.Core.SrtpKeyingMaterial.ServerMasterSalt.init -> void
 Dtls.Core.SrtpKeyingMaterial.SrtpKeyingMaterial(Dtls.Core.SrtpProtectionProfile Profile, System.ReadOnlyMemory<byte> ClientMasterKey, System.ReadOnlyMemory<byte> ClientMasterSalt, System.ReadOnlyMemory<byte> ServerMasterKey, System.ReadOnlyMemory<byte> ServerMasterSalt) -> void
+static Dtls.Core.SrtpKeyingMaterial.operator !=(Dtls.Core.SrtpKeyingMaterial? left, Dtls.Core.SrtpKeyingMaterial? right) -> bool
+static Dtls.Core.SrtpKeyingMaterial.operator ==(Dtls.Core.SrtpKeyingMaterial? left, Dtls.Core.SrtpKeyingMaterial? right) -> bool
 Dtls.Core.SrtpProtectionProfile
 Dtls.Core.SrtpProtectionProfile.AeadAes128Gcm = 7 -> Dtls.Core.SrtpProtectionProfile
 Dtls.Core.SrtpProtectionProfile.AeadAes256Gcm = 8 -> Dtls.Core.SrtpProtectionProfile
 Dtls.Core.SrtpProtectionProfile.Aes128CmHmacSha132 = 2 -> Dtls.Core.SrtpProtectionProfile
 Dtls.Core.SrtpProtectionProfile.Aes128CmHmacSha180 = 1 -> Dtls.Core.SrtpProtectionProfile
 Dtls.Core.UdpDatagramTransport
+static Dtls.Core.UdpDatagramTransport.Bind(System.Net.IPEndPoint! remoteEndPoint, System.Net.IPEndPoint? localEndPoint = null) -> Dtls.Core.UdpDatagramTransport!
+static Dtls.Core.UdpDatagramTransport.Connect(System.Net.IPEndPoint! remoteEndPoint, System.Net.IPEndPoint? localEndPoint = null) -> Dtls.Core.UdpDatagramTransport!
 Dtls.Core.UdpDatagramTransport.Dispose() -> void
 Dtls.Core.UdpDatagramTransport.FollowLastSender() -> bool
+static Dtls.Core.UdpDatagramTransport.FromBoundSocket(System.Net.Sockets.Socket! socket, System.Net.IPEndPoint! remoteEndPoint, bool ownsSocket = true) -> Dtls.Core.UdpDatagramTransport!
 Dtls.Core.UdpDatagramTransport.LastSender.get -> System.Net.EndPoint?
 Dtls.Core.UdpDatagramTransport.LastSenderMoved.get -> bool
 Dtls.Core.UdpDatagramTransport.ReceiveAsync(System.Memory<byte> buffer, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<int>
@@ -193,31 +217,15 @@ Dtls.Core.UdpDatagramTransport.SendToAsync(System.ReadOnlyMemory<byte> datagram,
 Dtls.Core.UdpDatagramTransport.Socket.get -> System.Net.Sockets.Socket!
 Dtls.Core.UdpDatagramTransport.UdpDatagramTransport(System.Net.Sockets.Socket! socket, bool ownsSocket = true) -> void
 Microsoft.Extensions.DependencyInjection.DtlsServiceCollectionExtensions
+static Microsoft.Extensions.DependencyInjection.DtlsServiceCollectionExtensions.AddDtls(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.DtlsServiceCollectionExtensions.AddDtlsClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! name, System.Action<Dtls.Core.DtlsClientConnectionOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.DtlsServiceCollectionExtensions.AddDtlsServer(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! name, System.Action<Dtls.Core.DtlsServerConnectionOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 override Dtls.Core.DtlsConnectionStatistics.GetHashCode() -> int
 override Dtls.Core.DtlsFingerprint.GetHashCode() -> int
 override Dtls.Core.DtlsFingerprint.ToString() -> string!
 override Dtls.Core.SrtpKeyingMaterial.Equals(object? obj) -> bool
 override Dtls.Core.SrtpKeyingMaterial.GetHashCode() -> int
 override Dtls.Core.SrtpKeyingMaterial.ToString() -> string!
-static Dtls.Core.DtlsCertificates.CreateSelfSigned(Dtls.Core.DtlsKeyType keyType = Dtls.Core.DtlsKeyType.EcdsaP256, System.TimeSpan? validity = null, System.TimeProvider? timeProvider = null) -> System.Security.Cryptography.X509Certificates.X509Certificate2!
-static Dtls.Core.DtlsConnection.AcceptAsync(Dtls.Core.IDatagramTransport! transport, Dtls.Core.DtlsServerConnectionOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Dtls.Core.DtlsConnection!>
-static Dtls.Core.DtlsConnection.ConnectAsync(Dtls.Core.IDatagramTransport! transport, Dtls.Core.DtlsClientConnectionOptions! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Dtls.Core.DtlsConnection!>
-static Dtls.Core.DtlsConnectionStatistics.operator !=(Dtls.Core.DtlsConnectionStatistics left, Dtls.Core.DtlsConnectionStatistics right) -> bool
-static Dtls.Core.DtlsConnectionStatistics.operator ==(Dtls.Core.DtlsConnectionStatistics left, Dtls.Core.DtlsConnectionStatistics right) -> bool
-static Dtls.Core.DtlsFingerprint.Compute(System.Security.Cryptography.X509Certificates.X509Certificate2! certificate, System.Security.Cryptography.HashAlgorithmName? algorithm = null) -> Dtls.Core.DtlsFingerprint
-static Dtls.Core.DtlsFingerprint.CreateValidationCallback(System.Collections.Generic.IEnumerable<Dtls.Core.DtlsFingerprint>! fingerprints) -> System.Net.Security.RemoteCertificateValidationCallback!
-static Dtls.Core.DtlsFingerprint.Parse(string! value) -> Dtls.Core.DtlsFingerprint
-static Dtls.Core.DtlsFingerprint.TryParse(string? value, out Dtls.Core.DtlsFingerprint fingerprint) -> bool
-static Dtls.Core.DtlsFingerprint.operator !=(Dtls.Core.DtlsFingerprint left, Dtls.Core.DtlsFingerprint right) -> bool
-static Dtls.Core.DtlsFingerprint.operator ==(Dtls.Core.DtlsFingerprint left, Dtls.Core.DtlsFingerprint right) -> bool
-static Dtls.Core.SrtpKeyingMaterial.operator !=(Dtls.Core.SrtpKeyingMaterial? left, Dtls.Core.SrtpKeyingMaterial? right) -> bool
-static Dtls.Core.SrtpKeyingMaterial.operator ==(Dtls.Core.SrtpKeyingMaterial? left, Dtls.Core.SrtpKeyingMaterial? right) -> bool
-static Dtls.Core.UdpDatagramTransport.Bind(System.Net.IPEndPoint! remoteEndPoint, System.Net.IPEndPoint? localEndPoint = null) -> Dtls.Core.UdpDatagramTransport!
-static Dtls.Core.UdpDatagramTransport.Connect(System.Net.IPEndPoint! remoteEndPoint, System.Net.IPEndPoint? localEndPoint = null) -> Dtls.Core.UdpDatagramTransport!
-static Dtls.Core.UdpDatagramTransport.FromBoundSocket(System.Net.Sockets.Socket! socket, System.Net.IPEndPoint! remoteEndPoint, bool ownsSocket = true) -> Dtls.Core.UdpDatagramTransport!
-static Microsoft.Extensions.DependencyInjection.DtlsServiceCollectionExtensions.AddDtls(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Microsoft.Extensions.DependencyInjection.DtlsServiceCollectionExtensions.AddDtlsClient(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! name, System.Action<Dtls.Core.DtlsClientConnectionOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
-static Microsoft.Extensions.DependencyInjection.DtlsServiceCollectionExtensions.AddDtlsServer(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, string! name, System.Action<Dtls.Core.DtlsServerConnectionOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 ~override Dtls.Core.DtlsConnectionStatistics.Equals(object obj) -> bool
 ~override Dtls.Core.DtlsConnectionStatistics.ToString() -> string
 ~override Dtls.Core.DtlsFingerprint.Equals(object obj) -> bool

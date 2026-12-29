@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using Dtls.Core.Handshake;
 
 namespace Dtls.Core.Crypto;
 
@@ -14,7 +13,7 @@ internal sealed class KeyShare : IDisposable
     private readonly ECCurve _curve;
     private readonly int _coordinateSize;
 
-    private KeyShare(NamedGroup group, ECCurve curve, int coordinateSize)
+    private KeyShare(DtlsNamedGroup group, ECCurve curve, int coordinateSize)
     {
         Group = group;
         _curve = curve;
@@ -29,41 +28,41 @@ internal sealed class KeyShare : IDisposable
 
     private KeyShare()
     {
-        Group = NamedGroup.X25519;
+        Group = DtlsNamedGroup.X25519;
         _x25519 = X25519DiffieHellman.GenerateKey();
         PublicKey = _x25519.ExportPublicKey();
     }
 
-    public NamedGroup Group { get; }
+    public DtlsNamedGroup Group { get; }
 
     public byte[] PublicKey { get; }
 
     // The groups this platform can run, most preferred first: X25519 where the platform has it, as RFC
     // 9325 section 4.2.1 and RFC 8446 section 9.1 prefer, then the NIST curves.
-    public static IEnumerable<NamedGroup> SupportedGroups
+    public static IEnumerable<DtlsNamedGroup> SupportedGroups
     {
         get
         {
             if (X25519DiffieHellman.IsSupported)
             {
-                yield return NamedGroup.X25519;
+                yield return DtlsNamedGroup.X25519;
             }
 
-            yield return NamedGroup.Secp256r1;
-            yield return NamedGroup.Secp384r1;
+            yield return DtlsNamedGroup.Secp256r1;
+            yield return DtlsNamedGroup.Secp384r1;
         }
     }
 
-    public static bool IsSupported(NamedGroup group) =>
-        group is NamedGroup.Secp256r1 or NamedGroup.Secp384r1
-        || (group == NamedGroup.X25519 && X25519DiffieHellman.IsSupported);
+    public static bool IsSupported(DtlsNamedGroup group) =>
+        group is DtlsNamedGroup.Secp256r1 or DtlsNamedGroup.Secp384r1
+        || (group == DtlsNamedGroup.X25519 && X25519DiffieHellman.IsSupported);
 
-    public static KeyShare Create(NamedGroup group) =>
+    public static KeyShare Create(DtlsNamedGroup group) =>
         group switch
         {
-            NamedGroup.X25519 when X25519DiffieHellman.IsSupported => new KeyShare(),
-            NamedGroup.Secp256r1 => new KeyShare(group, ECCurve.NamedCurves.nistP256, 32),
-            NamedGroup.Secp384r1 => new KeyShare(group, ECCurve.NamedCurves.nistP384, 48),
+            DtlsNamedGroup.X25519 when X25519DiffieHellman.IsSupported => new KeyShare(),
+            DtlsNamedGroup.Secp256r1 => new KeyShare(group, ECCurve.NamedCurves.nistP256, 32),
+            DtlsNamedGroup.Secp384r1 => new KeyShare(group, ECCurve.NamedCurves.nistP384, 48),
             _ => throw DtlsException.IllegalParameter($"the group {group} is not supported"),
         };
 

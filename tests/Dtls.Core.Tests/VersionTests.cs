@@ -1,7 +1,6 @@
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using Dtls.Core.Crypto;
-using Dtls.Core.Handshake;
 
 namespace Dtls.Core.Tests;
 
@@ -158,7 +157,7 @@ public sealed class VersionTests
         bool expectHybrid
     )
     {
-        if (!KeyExchange13.IsSupported(NamedGroup.X25519MLKem768))
+        if (!KeyExchange13.IsSupported(DtlsNamedGroup.X25519MLKem768))
         {
             Assert.Inconclusive("This platform has no ML-KEM.");
         }
@@ -182,7 +181,7 @@ public sealed class VersionTests
         await using (server)
         {
             Assert.AreEqual(
-                expectHybrid ? NamedGroup.X25519MLKem768 : NamedGroup.X25519,
+                expectHybrid ? DtlsNamedGroup.X25519MLKem768 : DtlsNamedGroup.X25519,
                 client.NegotiatedGroup
             );
             await AssertAgreeAsync(client, server);
@@ -203,7 +202,7 @@ public sealed class VersionTests
         await using (client)
         await using (server)
         {
-            await client.RequestKeyUpdateAsync();
+            await client.UpdateKeysAsync(TestContext.CancellationToken);
             for (int i = 0; i < 3; i++)
             {
                 await AssertCarriesAsync(client, server);

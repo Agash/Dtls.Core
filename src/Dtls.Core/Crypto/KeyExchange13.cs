@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using Dtls.Core.Handshake;
 
 namespace Dtls.Core.Crypto;
 
@@ -14,7 +13,7 @@ internal sealed class KeyExchange13 : IDisposable
     private readonly KeyShare _ecdhe;
     private readonly MLKem? _mlKem;
 
-    private KeyExchange13(NamedGroup group, KeyShare ecdhe, MLKem? mlKem)
+    private KeyExchange13(DtlsNamedGroup group, KeyShare ecdhe, MLKem? mlKem)
     {
         Group = group;
         _ecdhe = ecdhe;
@@ -24,34 +23,34 @@ internal sealed class KeyExchange13 : IDisposable
             : [.. mlKem.ExportEncapsulationKey(), .. ecdhe.PublicKey];
     }
 
-    public NamedGroup Group { get; }
+    public DtlsNamedGroup Group { get; }
 
     public byte[] ClientShare { get; }
 
     // The groups this platform can run in DTLS 1.3, most preferred first.
-    public static IEnumerable<NamedGroup> SupportedGroups =>
+    public static IEnumerable<DtlsNamedGroup> SupportedGroups =>
         IsHybridSupported
-            ? KeyShare.SupportedGroups.Prepend(NamedGroup.X25519MLKem768)
+            ? KeyShare.SupportedGroups.Prepend(DtlsNamedGroup.X25519MLKem768)
             : KeyShare.SupportedGroups;
 
     private static bool IsHybridSupported =>
-        MLKem.IsSupported && KeyShare.IsSupported(NamedGroup.X25519);
+        MLKem.IsSupported && KeyShare.IsSupported(DtlsNamedGroup.X25519);
 
-    public static bool IsSupported(NamedGroup group) =>
-        group == NamedGroup.X25519MLKem768 ? IsHybridSupported : KeyShare.IsSupported(group);
+    public static bool IsSupported(DtlsNamedGroup group) =>
+        group == DtlsNamedGroup.X25519MLKem768 ? IsHybridSupported : KeyShare.IsSupported(group);
 
-    public static KeyExchange13 Offer(NamedGroup group) =>
-        group == NamedGroup.X25519MLKem768
-            ? new(group, KeyShare.Create(NamedGroup.X25519), MLKem.GenerateKey(s_mlKem))
+    public static KeyExchange13 Offer(DtlsNamedGroup group) =>
+        group == DtlsNamedGroup.X25519MLKem768
+            ? new(group, KeyShare.Create(DtlsNamedGroup.X25519), MLKem.GenerateKey(s_mlKem))
             : new(group, KeyShare.Create(group), null);
 
     // The server's share for the client's, and the secret both sides now have.
     public static (byte[] ServerShare, byte[] Secret) Answer(
-        NamedGroup group,
+        DtlsNamedGroup group,
         ReadOnlySpan<byte> clientShare
     )
     {
-        if (group != NamedGroup.X25519MLKem768)
+        if (group != DtlsNamedGroup.X25519MLKem768)
         {
             using KeyShare share = KeyShare.Create(group);
             return (share.PublicKey, share.DeriveSecret(clientShare));
@@ -60,7 +59,7 @@ internal sealed class KeyExchange13 : IDisposable
         int keySize = s_mlKem.EncapsulationKeySizeInBytes;
         RequireLength(clientShare, keySize);
         (byte[] ciphertext, byte[] mlKemSecret) = Encapsulate(clientShare[..keySize]);
-        using KeyShare ecdhe = KeyShare.Create(NamedGroup.X25519);
+        using KeyShare ecdhe = KeyShare.Create(DtlsNamedGroup.X25519);
         return (
             [.. ciphertext, .. ecdhe.PublicKey],
             Combine(mlKemSecret, ecdhe.DeriveSecret(clientShare[keySize..]))

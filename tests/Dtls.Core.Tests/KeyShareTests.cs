@@ -1,5 +1,4 @@
 using Dtls.Core.Crypto;
-using Dtls.Core.Handshake;
 
 namespace Dtls.Core.Tests;
 
@@ -12,14 +11,14 @@ public sealed class KeyShareTests
     public void X25519_IsPreferred_WhereThePlatformHasIt()
     {
         Assert.IsTrue(System.Security.Cryptography.X25519DiffieHellman.IsSupported);
-        Assert.AreEqual(NamedGroup.X25519, KeyShare.SupportedGroups.First());
+        Assert.AreEqual(DtlsNamedGroup.X25519, KeyShare.SupportedGroups.First());
     }
 
     [TestMethod]
     public void X25519_TwoShares_AgreeOnTheSecret()
     {
-        using KeyShare a = KeyShare.Create(NamedGroup.X25519);
-        using KeyShare b = KeyShare.Create(NamedGroup.X25519);
+        using KeyShare a = KeyShare.Create(DtlsNamedGroup.X25519);
+        using KeyShare b = KeyShare.Create(DtlsNamedGroup.X25519);
 
         Assert.HasCount(32, a.PublicKey);
         CollectionAssert.AreEqual(a.DeriveSecret(b.PublicKey), b.DeriveSecret(a.PublicKey));
@@ -32,7 +31,7 @@ public sealed class KeyShareTests
     [DataRow("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")]
     public void X25519_LowOrderShare_IsRefused(string point)
     {
-        using KeyShare share = KeyShare.Create(NamedGroup.X25519);
+        using KeyShare share = KeyShare.Create(DtlsNamedGroup.X25519);
 
         DtlsException refused = Assert.ThrowsExactly<DtlsException>(() =>
             share.DeriveSecret(Convert.FromHexString(point))
@@ -43,7 +42,7 @@ public sealed class KeyShareTests
     [TestMethod]
     public void X25519_ShareOfAnotherLength_IsRefused()
     {
-        using KeyShare share = KeyShare.Create(NamedGroup.X25519);
+        using KeyShare share = KeyShare.Create(DtlsNamedGroup.X25519);
 
         _ = Assert.ThrowsExactly<DtlsException>(() => share.DeriveSecret(new byte[65]));
     }

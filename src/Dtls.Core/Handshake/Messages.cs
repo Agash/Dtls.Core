@@ -259,7 +259,7 @@ internal sealed record CertificateMessage(ImmutableArray<byte[]> Chain)
 // The ECDHE parameters and their signature (RFC 8422 §5.4): named curve and point, signed with the
 // server's certificate key over both randoms and the parameters.
 internal sealed record ServerKeyExchange(
-    NamedGroup Group,
+    DtlsNamedGroup Group,
     byte[] PublicKey,
     SignatureScheme Scheme,
     byte[] Signature
@@ -292,7 +292,7 @@ internal sealed record ServerKeyExchange(
             throw DtlsException.IllegalParameter("the key exchange does not use a named curve");
         }
 
-        NamedGroup group = (NamedGroup)reader.ReadUInt16();
+        DtlsNamedGroup group = (DtlsNamedGroup)reader.ReadUInt16();
         byte[] publicKey = reader.ReadVector8().ToArray();
         SignatureScheme scheme = (SignatureScheme)reader.ReadUInt16();
         byte[] signature = reader.ReadVector16().ToArray();

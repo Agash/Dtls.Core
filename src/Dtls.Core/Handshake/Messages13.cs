@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Dtls.Core.Records;
 using Dtls.Core.Wire;
 
 namespace Dtls.Core.Handshake;
@@ -101,11 +102,11 @@ internal static class Messages13
     }
 
     // key_share in a ClientHello: KeyShareEntry client_shares<0..2^16-1>.
-    public static byte[] ClientKeyShares(IEnumerable<(NamedGroup Group, byte[] Key)> shares)
+    public static byte[] ClientKeyShares(IEnumerable<(DtlsNamedGroup Group, byte[] Key)> shares)
     {
         WireWriter writer = new(128);
         WireWriter.Vector list = writer.BeginVector16();
-        foreach ((NamedGroup group, byte[] key) in shares)
+        foreach ((DtlsNamedGroup group, byte[] key) in shares)
         {
             writer.WriteUInt16((ushort)group);
             writer.WriteVector16(key);
@@ -115,15 +116,17 @@ internal static class Messages13
         return writer.ToArray();
     }
 
-    public static List<(NamedGroup Group, byte[] Key)> ReadClientKeyShares(ReadOnlySpan<byte> data)
+    public static List<(DtlsNamedGroup Group, byte[] Key)> ReadClientKeyShares(
+        ReadOnlySpan<byte> data
+    )
     {
         WireReader reader = new(data);
         WireReader list = new(reader.ReadVector16());
         reader.ExpectEnd();
-        List<(NamedGroup, byte[])> shares = [];
+        List<(DtlsNamedGroup, byte[])> shares = [];
         while (!list.IsEmpty)
         {
-            NamedGroup group = (NamedGroup)list.ReadUInt16();
+            DtlsNamedGroup group = (DtlsNamedGroup)list.ReadUInt16();
             byte[] key = list.ReadVector16().ToArray();
             if (shares.Exists(s => s.Item1 == group))
             {
@@ -139,7 +142,7 @@ internal static class Messages13
     }
 
     // key_share in a ServerHello: one KeyShareEntry.
-    public static byte[] ServerKeyShare(NamedGroup group, ReadOnlySpan<byte> key)
+    public static byte[] ServerKeyShare(DtlsNamedGroup group, ReadOnlySpan<byte> key)
     {
         WireWriter writer = new(4 + key.Length);
         writer.WriteUInt16((ushort)group);
@@ -147,23 +150,23 @@ internal static class Messages13
         return writer.ToArray();
     }
 
-    public static (NamedGroup Group, byte[] Key) ReadServerKeyShare(ReadOnlySpan<byte> data)
+    public static (DtlsNamedGroup Group, byte[] Key) ReadServerKeyShare(ReadOnlySpan<byte> data)
     {
         WireReader reader = new(data);
-        NamedGroup group = (NamedGroup)reader.ReadUInt16();
+        DtlsNamedGroup group = (DtlsNamedGroup)reader.ReadUInt16();
         byte[] key = reader.ReadVector16().ToArray();
         reader.ExpectEnd();
         return (group, key);
     }
 
     // key_share in a HelloRetryRequest: the group the server wants a share for.
-    public static byte[] SelectedGroup(NamedGroup group) =>
+    public static byte[] SelectedGroup(DtlsNamedGroup group) =>
         [(byte)((ushort)group >> 8), (byte)group];
 
-    public static NamedGroup ReadSelectedGroup(ReadOnlySpan<byte> data)
+    public static DtlsNamedGroup ReadSelectedGroup(ReadOnlySpan<byte> data)
     {
         WireReader reader = new(data);
-        NamedGroup group = (NamedGroup)reader.ReadUInt16();
+        DtlsNamedGroup group = (DtlsNamedGroup)reader.ReadUInt16();
         reader.ExpectEnd();
         return group;
     }
@@ -294,23 +297,23 @@ internal static class AckMessage
 {
     public const int EntrySize = 16;
 
-    public static byte[] Encode(IReadOnlyList<(ushort Epoch, ulong Sequence)> records)
+    public static byte[] Encode(IReadOnlyList<RecordNumber> records)
     {
         WireWriter writer = new(2 + (EntrySize * records.Count));
         WireWriter.Vector list = writer.BeginVector16();
-        foreach ((ushort epoch, ulong sequence) in records.Order())
+        foreach (RecordNumber record in records.Order())
         {
             writer.WriteUInt32(0);
-            writer.WriteUInt32(epoch);
-            writer.WriteUInt32((uint)(sequence >> 32));
-            writer.WriteUInt32((uint)sequence);
+            writer.WriteUInt32(record.Epoch);
+            writer.WriteUInt32((uint)(record.Sequence >> 32));
+            writer.WriteUInt32((uint)record.Sequence);
         }
 
         list.End();
         return writer.ToArray();
     }
 
-    public static List<(ushort Epoch, ulong Sequence)> Decode(ReadOnlySpan<byte> payload)
+    public static List<RecordNumber> Decode(ReadOnlySpan<byte> payload)
     {
         WireReader reader = new(payload);
         ReadOnlySpan<byte> bytes = reader.ReadVector16();
@@ -320,7 +323,7 @@ internal static class AckMessage
             throw DtlsException.Decode("an ACK's record numbers");
         }
 
-        List<(ushort, ulong)> records = [];
+        List<RecordNumber> records = [];
         WireReader list = new(bytes);
         while (!list.IsEmpty)
         {
@@ -328,7 +331,7 @@ internal static class AckMessage
             ulong sequence = ((ulong)list.ReadUInt32() << 32) | list.ReadUInt32();
             if (epoch <= ushort.MaxValue)
             {
-                records.Add(((ushort)epoch, sequence));
+                records.Add(new RecordNumber((ushort)epoch, sequence));
             }
         }
 

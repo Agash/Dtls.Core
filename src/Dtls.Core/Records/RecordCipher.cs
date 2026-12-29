@@ -40,30 +40,30 @@ internal abstract class RecordCipher : IDisposable
 
     // Writes the protected fragment for the plaintext; returns its length.
     public int Seal(
-        ulong epochAndSequence,
+        RecordNumber number,
         ContentType type,
         ReadOnlySpan<byte> plaintext,
         Span<byte> fragment
     )
     {
         Span<byte> additional = stackalloc byte[AdditionalDataLength];
-        AdditionalData(epochAndSequence, type, plaintext.Length, additional);
-        return Seal(epochAndSequence, additional, plaintext, fragment);
+        AdditionalData(number, type, plaintext.Length, additional);
+        return Seal(number, additional, plaintext, fragment);
     }
 
     // Opens a protected fragment in place. The plaintext is left at fragment[offset..offset + length];
     // returns its length, or -1 when the record does not authenticate.
-    public int Open(ulong epochAndSequence, ContentType type, Span<byte> fragment, out int offset)
+    public int Open(RecordNumber number, ContentType type, Span<byte> fragment, out int offset)
     {
         Span<byte> additional = stackalloc byte[AdditionalDataLength];
-        AdditionalData(epochAndSequence, type, fragment.Length - Overhead, additional);
-        return Open(epochAndSequence, additional, fragment, out offset);
+        AdditionalData(number, type, fragment.Length - Overhead, additional);
+        return Open(number, additional, fragment, out offset);
     }
 
     // Seals with the given additional data. The plaintext may be the fragment's own span at
     // PlaintextOffset, which seals in place.
     public abstract int Seal(
-        ulong epochAndSequence,
+        RecordNumber number,
         ReadOnlySpan<byte> additional,
         ReadOnlySpan<byte> plaintext,
         Span<byte> fragment
@@ -71,7 +71,7 @@ internal abstract class RecordCipher : IDisposable
 
     // Opens with the given additional data.
     public abstract int Open(
-        ulong epochAndSequence,
+        RecordNumber number,
         ReadOnlySpan<byte> additional,
         Span<byte> fragment,
         out int offset
@@ -80,13 +80,13 @@ internal abstract class RecordCipher : IDisposable
     public abstract void Dispose();
 
     protected static void AdditionalData(
-        ulong epochAndSequence,
+        RecordNumber number,
         ContentType type,
         int plaintextLength,
         Span<byte> destination
     )
     {
-        BinaryPrimitives.WriteUInt64BigEndian(destination, epochAndSequence);
+        BinaryPrimitives.WriteUInt64BigEndian(destination, number.Combined);
         destination[8] = (byte)type;
         BinaryPrimitives.WriteUInt16BigEndian(destination[9..], ProtocolVersion.Dtls12);
         BinaryPrimitives.WriteUInt16BigEndian(destination[11..], (ushort)plaintextLength);
@@ -122,7 +122,7 @@ internal abstract class RecordCipher : IDisposable
         public override int PlaintextOffset => ExplicitNonceLength;
 
         public override int Seal(
-            ulong epochAndSequence,
+            RecordNumber number,
             ReadOnlySpan<byte> additional,
             ReadOnlySpan<byte> plaintext,
             Span<byte> fragment
@@ -130,7 +130,7 @@ internal abstract class RecordCipher : IDisposable
         {
             Span<byte> nonce = stackalloc byte[NonceLength];
             BinaryPrimitives.WriteUInt32BigEndian(nonce, _salt);
-            BinaryPrimitives.WriteUInt64BigEndian(nonce[4..], epochAndSequence);
+            BinaryPrimitives.WriteUInt64BigEndian(nonce[4..], number.Combined);
             nonce[4..].CopyTo(fragment);
             Span<byte> ciphertext = fragment.Slice(ExplicitNonceLength, plaintext.Length);
             Span<byte> tag = fragment.Slice(ExplicitNonceLength + plaintext.Length, _tagLength);
@@ -147,7 +147,7 @@ internal abstract class RecordCipher : IDisposable
         }
 
         public override int Open(
-            ulong epochAndSequence,
+            RecordNumber number,
             ReadOnlySpan<byte> additional,
             Span<byte> fragment,
             out int offset
@@ -209,14 +209,14 @@ internal abstract class RecordCipher : IDisposable
         public override int PlaintextOffset => 0;
 
         public override int Seal(
-            ulong epochAndSequence,
+            RecordNumber number,
             ReadOnlySpan<byte> additional,
             ReadOnlySpan<byte> plaintext,
             Span<byte> fragment
         )
         {
             Span<byte> nonce = stackalloc byte[NonceLength];
-            Nonce(epochAndSequence, nonce);
+            Nonce(number, nonce);
             _chacha.Encrypt(
                 nonce,
                 plaintext,
@@ -228,7 +228,7 @@ internal abstract class RecordCipher : IDisposable
         }
 
         public override int Open(
-            ulong epochAndSequence,
+            RecordNumber number,
             ReadOnlySpan<byte> additional,
             Span<byte> fragment,
             out int offset
@@ -242,7 +242,7 @@ internal abstract class RecordCipher : IDisposable
             }
 
             Span<byte> nonce = stackalloc byte[NonceLength];
-            Nonce(epochAndSequence, nonce);
+            Nonce(number, nonce);
             Span<byte> body = fragment[..length];
             try
             {
@@ -258,10 +258,10 @@ internal abstract class RecordCipher : IDisposable
 
         public override void Dispose() => _chacha.Dispose();
 
-        private void Nonce(ulong epochAndSequence, Span<byte> nonce)
+        private void Nonce(RecordNumber number, Span<byte> nonce)
         {
             BinaryPrimitives.WriteUInt32BigEndian(nonce, _ivHigh);
-            BinaryPrimitives.WriteUInt64BigEndian(nonce[4..], _ivLow ^ epochAndSequence);
+            BinaryPrimitives.WriteUInt64BigEndian(nonce[4..], _ivLow ^ number.Combined);
         }
     }
 }

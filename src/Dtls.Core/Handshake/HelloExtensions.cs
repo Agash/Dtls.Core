@@ -10,11 +10,11 @@ internal static class HelloExtensions
     private const byte Uncompressed = 0;
 
     // RFC 8422 §5.1.1: a list of named groups.
-    public static byte[] SupportedGroups(IEnumerable<NamedGroup> groups)
+    public static byte[] SupportedGroups(IEnumerable<DtlsNamedGroup> groups)
     {
         WireWriter writer = new(16);
         WireWriter.Vector list = writer.BeginVector16();
-        foreach (NamedGroup group in groups)
+        foreach (DtlsNamedGroup group in groups)
         {
             writer.WriteUInt16((ushort)group);
         }
@@ -23,7 +23,7 @@ internal static class HelloExtensions
         return writer.ToArray();
     }
 
-    public static List<NamedGroup> ReadSupportedGroups(ReadOnlySpan<byte> data)
+    public static List<DtlsNamedGroup> ReadSupportedGroups(ReadOnlySpan<byte> data)
     {
         WireReader reader = new(data);
         ReadOnlySpan<byte> bytes = reader.ReadVector16();
@@ -33,11 +33,11 @@ internal static class HelloExtensions
             throw DtlsException.Decode("the supported groups");
         }
 
-        List<NamedGroup> groups = [];
+        List<DtlsNamedGroup> groups = [];
         WireReader list = new(bytes);
         while (!list.IsEmpty)
         {
-            groups.Add((NamedGroup)list.ReadUInt16());
+            groups.Add((DtlsNamedGroup)list.ReadUInt16());
         }
 
         return groups;

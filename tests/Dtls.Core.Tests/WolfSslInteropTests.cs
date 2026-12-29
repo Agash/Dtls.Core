@@ -5,7 +5,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
 using Dtls.Core.Crypto;
-using Dtls.Core.Handshake;
 
 namespace Dtls.Core.Tests;
 
@@ -132,7 +131,7 @@ public sealed partial class WolfSslInteropTests
                 .WaitAsync(s_timeout, TestContext.CancellationToken);
 
             Assert.AreEqual(expected, connection.NegotiatedProtocol);
-            Assert.AreEqual(NamedGroup.X25519, connection.NegotiatedGroup, "offered first");
+            Assert.AreEqual(DtlsNamedGroup.X25519, connection.NegotiatedGroup, "offered first");
             Assert.AreEqual(
                 await server.WaitForAsync(KeyingMaterial(), TestContext.CancellationToken),
                 Export(connection)
@@ -242,7 +241,7 @@ public sealed partial class WolfSslInteropTests
                 .AsTask()
                 .WaitAsync(s_timeout, TestContext.CancellationToken);
 
-            Assert.AreEqual(NamedGroup.X25519MLKem768, connection.NegotiatedGroup);
+            Assert.AreEqual(DtlsNamedGroup.X25519MLKem768, connection.NegotiatedGroup);
             Assert.AreEqual(
                 await server.WaitForAsync(KeyingMaterial(), TestContext.CancellationToken),
                 Export(connection)
@@ -281,7 +280,7 @@ public sealed partial class WolfSslInteropTests
                 .AsTask()
                 .WaitAsync(s_timeout, TestContext.CancellationToken);
 
-            Assert.AreEqual(NamedGroup.X25519MLKem768, connection.NegotiatedGroup);
+            Assert.AreEqual(DtlsNamedGroup.X25519MLKem768, connection.NegotiatedGroup);
             Assert.AreEqual(
                 await client.WaitForAsync(KeyingMaterial(), TestContext.CancellationToken),
                 Export(connection)
@@ -409,7 +408,7 @@ public sealed partial class WolfSslInteropTests
 
     private static void RequirePostQuantumGroup()
     {
-        if (!KeyExchange13.IsSupported(NamedGroup.X25519MLKem768))
+        if (!KeyExchange13.IsSupported(DtlsNamedGroup.X25519MLKem768))
         {
             Assert.Inconclusive("This platform has no ML-KEM.");
         }

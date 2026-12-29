@@ -50,17 +50,6 @@ internal static class ExtensionType
     public const ushort RenegotiationInfo = 0xFF01;
 }
 
-// Named groups for ECDHE (RFC 8422 §5.1.1, RFC 7748).
-internal enum NamedGroup : ushort
-{
-    Secp256r1 = 23,
-    Secp384r1 = 24,
-    X25519 = 29,
-
-    // RFC 10024, DTLS 1.3 only.
-    X25519MLKem768 = 0x11EC,
-}
-
 // Signature schemes (RFC 8446 §4.2.3); in TLS 1.2 their two bytes are the hash and signature
 // algorithm pairs of RFC 5246 §7.4.1.4.1.
 internal enum SignatureScheme : ushort

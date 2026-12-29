@@ -90,21 +90,24 @@ public sealed class KeySchedule13Tests
         }
 
         byte[] secret = RandomNumberGenerator.GetBytes(Prf.HashSize(suite.PrfHash));
-        using RecordLayer sender = new(1200);
-        using RecordLayer receiver = new(1200);
-        sender.InstallWrite(
+        using RecordWriter sender = new(1200);
+        using RecordReader receiver = new();
+        sender.Install(
             3,
             new RecordCipher13(suite, KeySchedule13.Keys(suite, KeySchedule13.DtlsPrefix, secret))
         );
-        receiver.InstallRead(
+        receiver.Install(
             3,
             new RecordCipher13(suite, KeySchedule13.Keys(suite, KeySchedule13.DtlsPrefix, secret))
         );
 
         byte[] payload = RandomNumberGenerator.GetBytes(100);
-        Assert.AreEqual(0UL, sender.Write(ContentType.ApplicationData, 3, payload));
+        Assert.AreEqual(
+            new RecordNumber(3, 0),
+            sender.Write(ContentType.ApplicationData, 3, payload)
+        );
         _ = sender.Write(ContentType.Ack, 3, [0, 0]);
-        Assert.IsTrue(sender.TryDequeue(out OutgoingDatagram datagram));
+        Assert.IsTrue(sender.Datagrams.TryDequeue(out OutgoingDatagram datagram));
         byte[] wire = datagram.Memory.ToArray();
         datagram.Return();
         Assert.AreEqual(0x2F, wire[0]);
@@ -114,8 +117,8 @@ public sealed class KeySchedule13Tests
 
         Assert.HasCount(2, collector.Records);
         Assert.AreEqual(
-            (ContentType.ApplicationData, (ushort)3, 0UL),
-            (collector.Records[0].Type, collector.Records[0].Epoch, collector.Records[0].Sequence)
+            (ContentType.ApplicationData, new RecordNumber(3, 0)),
+            (collector.Records[0].Type, collector.Records[0].Number)
         );
         CollectionAssert.AreEqual(payload, collector.Records[0].Payload);
         Assert.AreEqual(ContentType.Ack, collector.Records[1].Type);
@@ -132,25 +135,19 @@ public sealed class KeySchedule13Tests
         ulong low,
         int bits,
         ulong sequence
-    ) => Assert.AreEqual(sequence, RecordLayer.Reconstruct(expected, low, bits));
+    ) => Assert.AreEqual(sequence, UnifiedHeader.Reconstruct(expected, low, bits));
 
     private static string Hex(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(bytes);
 
     private readonly struct Collector() : IRecordHandler
     {
-        public List<(
-            ContentType Type,
-            ushort Epoch,
-            ulong Sequence,
-            byte[] Payload
-        )> Records { get; } = [];
+        public List<(ContentType Type, RecordNumber Number, byte[] Payload)> Records { get; } = [];
 
         public void OnRecord(
             ContentType type,
-            ushort epoch,
-            ulong sequence,
+            RecordNumber number,
             ReadOnlySpan<byte> payload,
             int offset
-        ) => Records.Add((type, epoch, sequence, payload.ToArray()));
+        ) => Records.Add((type, number, payload.ToArray()));
     }
 }

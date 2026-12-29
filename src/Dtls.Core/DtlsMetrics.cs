@@ -1,4 +1,5 @@
 using System.Diagnostics.Metrics;
+using Dtls.Core.Protocol;
 
 namespace Dtls.Core;
 
@@ -10,7 +11,7 @@ internal static class DtlsMetrics
 
     private static readonly Meter s_meter = new(MeterName);
 
-    public static Histogram<double> HandshakeDuration { get; } =
+    private static Histogram<double> HandshakeDuration { get; } =
         s_meter.CreateHistogram<double>(
             "dtls.handshake.duration",
             "s",
@@ -36,5 +37,29 @@ internal static class DtlsMetrics
             "dtls.application_records.dropped",
             "{record}",
             "Application data dropped because a receive queue was full."
+        );
+
+    public static void RecordHandshake(
+        TimeSpan duration,
+        DtlsProtocols version,
+        DtlsRole role,
+        string outcome
+    ) =>
+        HandshakeDuration.Record(
+            duration.TotalSeconds,
+            new KeyValuePair<string, object?>(
+                "dtls.protocol.version",
+                version switch
+                {
+                    DtlsProtocols.Dtls13 => "1.3",
+                    DtlsProtocols.Dtls12 => "1.2",
+                    _ => null,
+                }
+            ),
+            new KeyValuePair<string, object?>(
+                "dtls.role",
+                role == DtlsRole.Client ? "client" : "server"
+            ),
+            new KeyValuePair<string, object?>("dtls.handshake.outcome", outcome)
         );
 }

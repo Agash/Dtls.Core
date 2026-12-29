@@ -1,5 +1,4 @@
 using Dtls.Core.Crypto;
-using Dtls.Core.Handshake;
 
 namespace Dtls.Core.Tests;
 
@@ -12,7 +11,7 @@ public sealed class KeyExchange13Tests
     [TestInitialize]
     public void RequireMLKem()
     {
-        if (!KeyExchange13.IsSupported(NamedGroup.X25519MLKem768))
+        if (!KeyExchange13.IsSupported(DtlsNamedGroup.X25519MLKem768))
         {
             Assert.Inconclusive("This platform has no ML-KEM.");
         }
@@ -21,9 +20,9 @@ public sealed class KeyExchange13Tests
     [TestMethod]
     public void Hybrid_ClientAndServer_AgreeOnTheSecret()
     {
-        using KeyExchange13 client = KeyExchange13.Offer(NamedGroup.X25519MLKem768);
+        using KeyExchange13 client = KeyExchange13.Offer(DtlsNamedGroup.X25519MLKem768);
         (byte[] serverShare, byte[] secret) = KeyExchange13.Answer(
-            NamedGroup.X25519MLKem768,
+            DtlsNamedGroup.X25519MLKem768,
             client.ClientShare
         );
 
@@ -37,26 +36,26 @@ public sealed class KeyExchange13Tests
     [TestMethod]
     public void Hybrid_EncapsulationKeyOutOfRange_IsRefused()
     {
-        using KeyExchange13 client = KeyExchange13.Offer(NamedGroup.X25519MLKem768);
+        using KeyExchange13 client = KeyExchange13.Offer(DtlsNamedGroup.X25519MLKem768);
         byte[] share = client.ClientShare;
         share.AsSpan(0, EncapsulationKeySize - 32).Fill(0xFF);
 
-        AssertRefused(() => KeyExchange13.Answer(NamedGroup.X25519MLKem768, share));
+        AssertRefused(() => KeyExchange13.Answer(DtlsNamedGroup.X25519MLKem768, share));
     }
 
     [TestMethod]
     public void Hybrid_LowOrderX25519Share_IsRefusedOnBothSides()
     {
-        using KeyExchange13 client = KeyExchange13.Offer(NamedGroup.X25519MLKem768);
+        using KeyExchange13 client = KeyExchange13.Offer(DtlsNamedGroup.X25519MLKem768);
         (byte[] serverShare, _) = KeyExchange13.Answer(
-            NamedGroup.X25519MLKem768,
+            DtlsNamedGroup.X25519MLKem768,
             client.ClientShare
         );
         byte[] clientShare = [.. client.ClientShare];
         clientShare.AsSpan(EncapsulationKeySize).Clear();
         serverShare.AsSpan(serverShare.Length - 32).Clear();
 
-        AssertRefused(() => KeyExchange13.Answer(NamedGroup.X25519MLKem768, clientShare));
+        AssertRefused(() => KeyExchange13.Answer(DtlsNamedGroup.X25519MLKem768, clientShare));
         AssertRefused(() => client.Complete(serverShare));
     }
 
@@ -67,10 +66,10 @@ public sealed class KeyExchange13Tests
     [DataRow(1121)]
     public void Hybrid_ShareOfAnotherLength_IsRefused(int length)
     {
-        using KeyExchange13 client = KeyExchange13.Offer(NamedGroup.X25519MLKem768);
+        using KeyExchange13 client = KeyExchange13.Offer(DtlsNamedGroup.X25519MLKem768);
 
         AssertRefused(() => client.Complete(new byte[length]));
-        AssertRefused(() => KeyExchange13.Answer(NamedGroup.X25519MLKem768, new byte[length]));
+        AssertRefused(() => KeyExchange13.Answer(DtlsNamedGroup.X25519MLKem768, new byte[length]));
     }
 
     private static void AssertRefused(Action action) =>
