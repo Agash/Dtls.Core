@@ -6,8 +6,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The container, to test the service registration; the library needs only the abstractions. -->
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <!-- Serves the page of the browser interop tests, and brings the container the service registration is tested with. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="MSTest" />
   </ItemGroup>

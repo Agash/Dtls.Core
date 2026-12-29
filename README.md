@@ -8,8 +8,8 @@ DTLS 1.2 ([RFC 6347](https://www.rfc-editor.org/rfc/rfc6347)) and DTLS 1.3
 ([RFC 9147](https://www.rfc-editor.org/rfc/rfc9147)) for .NET 11, on the platform's own cryptography:
 an authenticated, encrypted datagram channel to one peer, and with DTLS-SRTP
 ([RFC 5764](https://www.rfc-editor.org/rfc/rfc5764)) the keys for its media. It is what WebRTC runs its
-handshake with, and it interoperates with OpenSSL, Schannel, Network.framework and wolfSSL in both
-directions.
+handshake with, and it interoperates with Chrome, Edge, Firefox, OpenSSL, Schannel, Network.framework
+and wolfSSL in both directions.
 
 The API follows `QuicConnection` and `SslStream`: a connection is made with `ConnectAsync` or
 `AcceptAsync`, configured with `SslClientAuthenticationOptions` or `SslServerAuthenticationOptions`,
@@ -299,6 +299,7 @@ implementations, in both roles where the peer has them:
 
 | Peer | Versions | Dtls.Core as client | Dtls.Core as server | DTLS-SRTP |
 | --- | --- | --- | --- | --- |
+| Chrome, Edge, Firefox (WebRTC) | 1.3, 1.2 | yes | yes | yes, checked on the SRTP they send |
 | wolfSSL 5.9 (Linux) | 1.3, 1.2, and either; connection IDs, pre-shared keys and resumption in both; the client's certificate after the handshake | yes | yes | yes |
 | OpenSSL (Linux, macOS; as a client also Windows) | 1.2, and 1.3 from OpenSSL 4 on; pre-shared keys, raw public keys and resumption in both; the client's certificate after the handshake | yes | yes | yes |
 | Schannel (Windows) | 1.2 | yes | yes | yes |
