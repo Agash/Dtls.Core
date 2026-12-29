@@ -7,8 +7,10 @@ using System.Text.RegularExpressions;
 namespace Dtls.Core.Tests;
 
 // DTLS-SRTP with the browsers, as WebRTC uses it (RFC 8827): the certificates' fingerprints travel in the session
-// description, and the browser protects a tone with the keys it exported.
+// description, and the browser protects a tone with the keys it exported. One browser at a time: each is a dozen
+// processes, and several at once next to the other tests froze small machines.
 [TestClass]
+[DoNotParallelize]
 public sealed partial class BrowserInteropTests(TestContext testContext) : InteropTest(testContext)
 {
     private const string Page = """
