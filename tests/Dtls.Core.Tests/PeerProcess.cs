@@ -58,10 +58,14 @@ internal sealed class PeerProcess : IDisposable
         _process.StandardInput.WriteLineAsync(line.AsMemory(), cancellationToken);
 
     public Task WaitForAsync(string text, CancellationToken cancellationToken) =>
-        _output.WaitForAsync(text, cancellationToken);
+        BeforeItEndsAsync(_output.WaitForAsync(text, cancellationToken), cancellationToken);
 
-    public Task<string> WaitForAsync(Regex pattern, CancellationToken cancellationToken) =>
-        _output.WaitForAsync(pattern, cancellationToken);
+    public async Task<string> WaitForAsync(Regex pattern, CancellationToken cancellationToken)
+    {
+        Task<string> found = _output.WaitForAsync(pattern, cancellationToken);
+        await BeforeItEndsAsync(found, cancellationToken);
+        return await found;
+    }
 
     // Everything a program prints that ends by itself.
     public async Task<string> ReadToEndAsync(CancellationToken cancellationToken)
@@ -75,11 +79,24 @@ internal sealed class PeerProcess : IDisposable
         if (!_process.HasExited)
         {
             _process.Kill(entireProcessTree: true);
-            _process.WaitForExit();
+
+            // Without a limit this also waits for the output to close, which a helper process of a browser can hold open.
+            _ = _process.WaitForExit(TimeSpan.FromSeconds(10));
         }
 
         _process.Dispose();
         _output.Dispose();
+    }
+
+    private async Task BeforeItEndsAsync(Task found, CancellationToken cancellationToken)
+    {
+        Task ended = _process.WaitForExitAsync(cancellationToken);
+        if (await Task.WhenAny(found, ended) == ended && !found.IsCompleted && !ended.IsCanceled)
+        {
+            Assert.Fail($"{_process.StartInfo.FileName} ended before it printed that.");
+        }
+
+        await found;
     }
 
     private void Append(string? line)

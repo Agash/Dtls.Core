@@ -215,10 +215,15 @@ public sealed class DtlsListenerTests(TestContext testContext)
         {
             byte[] datagram = Mutations.Mutate(random, seeds[i % seeds.Length], seeds);
             _ = await attacker.SendToAsync(datagram, listener.LocalEndPoint, Token);
+
+            // As many as the socket's buffer holds; the system drops the rest before the listener sees them.
+            if (i % 40 == 39)
+            {
+                await CarriesAsync(client, server);
+                await CarriesAsync(server, client);
+            }
         }
 
-        await CarriesAsync(client, server);
-        await CarriesAsync(server, client);
         using var nextTransport = UdpDatagramTransport.Connect(listener.LocalEndPoint);
         await using DtlsConnection next = await ConnectAsync(nextTransport);
         await using DtlsConnection nextServer = await listener.AcceptConnectionAsync(Token);

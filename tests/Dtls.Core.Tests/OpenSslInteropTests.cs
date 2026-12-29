@@ -503,17 +503,21 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
     )
     {
         program ??= _openSsl;
-        if (version == DtlsProtocols.Dtls13)
+        arguments += version == DtlsProtocols.Dtls13 ? " -dtls1_3" : " -dtls1_2";
+
+        // DTLS 1.3 and some of the options came with OpenSSL 4.
+        string command = arguments[..arguments.IndexOf(' ', StringComparison.Ordinal)];
+        using var help = PeerProcess.Start(new TestLog(), program, $"{command} -help");
+        string known = await help.ReadToEndAsync(Token);
+        foreach (string word in arguments.Split(' '))
         {
-            using var help = PeerProcess.Start(Log, program, "s_client -help");
-            if (!(await help.ReadToEndAsync(Token)).Contains("-dtls1_3", StringComparison.Ordinal))
+            if (word is ['-', ..] && !known.Contains($" {word} ", StringComparison.Ordinal))
             {
-                Assert.Inconclusive("This OpenSSL has no DTLS 1.3.");
+                Assert.Inconclusive($"This OpenSSL has no {word}.");
             }
         }
 
-        string option = version == DtlsProtocols.Dtls13 ? " -dtls1_3" : " -dtls1_2";
-        return PeerProcess.Start(Log, program, arguments + option);
+        return PeerProcess.Start(Log, program, arguments);
     }
 
     private async Task AssertAgreesAsync(
