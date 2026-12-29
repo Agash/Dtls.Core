@@ -33,16 +33,17 @@ public sealed class HandshakeTests(TestContext testContext) : ConnectionTest(tes
         await TalkAsync(pair);
     }
 
-    // The path loses the first transmission of every flight in both directions, and every third datagram after that, so
-    // each side has to retransmit and to answer retransmissions.
+    // The path loses the first datagram in both directions and two of every five after that, so each side has to
+    // retransmit and to answer retransmissions. No flight is a multiple of five datagrams long, which would lose the same
+    // fragment every time.
     [TestMethod]
     [DataRow(DtlsProtocols.Dtls12)]
     [DataRow(DtlsProtocols.Dtls13)]
     public async Task Handshake_OverALossyPath_Completes(DtlsProtocols version)
     {
         DatagramPair path = new(
-            toServer: static (i, _) => i != 0 && i % 3 != 1,
-            toClient: static (i, _) => i != 0 && i % 3 != 2
+            toServer: static (i, _) => i != 0 && i % 5 is not (1 or 3),
+            toClient: static (i, _) => i != 0 && i % 5 is not (2 or 4)
         );
 
         await using ConnectionPair pair = await ConnectAsync(path, version, static o =>
@@ -76,6 +77,27 @@ public sealed class HandshakeTests(TestContext testContext) : ConnectionTest(tes
             sizes.Enqueue(datagram.Length);
             return true;
         }
+    }
+
+    // RFC 9147 section 4.4: a flight the path refuses as too large goes again in fragments at once.
+    [TestMethod]
+    [DataRow(DtlsProtocols.Dtls12)]
+    [DataRow(DtlsProtocols.Dtls13)]
+    public async Task Handshake_PathRefusesFullDatagrams_FragmentsAtOnce(DtlsProtocols version)
+    {
+        DatagramPair path = new();
+        path.Client.Carries = path.Server.Carries = 600;
+
+        await using ConnectionPair pair = await ConnectAsync(
+            path,
+            version,
+            static o => o.InitialRetransmissionTimeout = TimeSpan.FromMinutes(1),
+            keyType: DtlsKeyType.Rsa2048
+        );
+
+        AssertAgree(pair);
+        await TalkAsync(pair);
+        Assert.AreEqual(548, pair.Server.MaximumDatagramSize);
     }
 
     [TestMethod]

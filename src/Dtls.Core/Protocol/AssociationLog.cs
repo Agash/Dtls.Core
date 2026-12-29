@@ -179,4 +179,14 @@ internal static partial class AssociationLog
 
     [LoggerMessage(29, LogLevel.Debug, "Dropped an ACK that could not be read: {Reason}")]
     public static partial void AckDropped(this ILogger logger, string reason);
+
+    [LoggerMessage(
+        30,
+        LogLevel.Information,
+        "The path does not carry a datagram of {Length} bytes; sending at most {Size} (RFC 9147 section 4.4)"
+    )]
+    public static partial void DatagramTooLarge(this ILogger logger, int length, int size);
+
+    [LoggerMessage(31, LogLevel.Error, "A handler of MaximumApplicationDataSizeChanged failed")]
+    public static partial void SizeHandlerFailed(this ILogger logger, Exception error);
 }

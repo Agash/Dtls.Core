@@ -14,7 +14,7 @@ public abstract class DtlsConnectionOptions
 
     /// <summary>
     /// Gets or sets the largest datagram sent: the path MTU less the IP and UDP headers. 1200 bytes by default, the
-    /// size WebRTC assumes every path carries.
+    /// size WebRTC assumes every path carries. The connection lowers it when the path refuses a datagram as too large.
     /// </summary>
     public int MaximumDatagramSize { get; set; } = 1200;
 

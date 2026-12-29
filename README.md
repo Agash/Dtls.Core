@@ -115,6 +115,12 @@ in any order. `MaximumApplicationDataSize` is the most one datagram carries. The
 transport in the background, so it answers the peer's retransmissions and alerts whether or not the
 application reads; `ReceiveAsync` returns 0 once the peer has closed the connection.
 
+`MaximumDatagramSize` is the path MTU less the IP and UDP headers, and can be set at any time. When the
+transport reports that the path refuses a datagram as too large, the connection lowers it, and a handshake
+flight goes out again in smaller fragments; one that keeps going unanswered is tried in smaller fragments too.
+`MaximumApplicationDataSizeChanged` tells a protocol with its own packets, such as SCTP for WebRTC data
+channels, that what fits one datagram has changed.
+
 `ExportKeyingMaterial` is the RFC 5705 exporter, for protocols that derive their own keys from the
 handshake.
 

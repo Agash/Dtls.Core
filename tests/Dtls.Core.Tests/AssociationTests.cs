@@ -39,6 +39,38 @@ public sealed class AssociationTests
         Assert.HasCount(1, pair.Server.Sent);
     }
 
+    // RFC 9147 section 4.4: a path that loses every full datagram without a word is tried with smaller ones, and the
+    // application's data keeps the size it was given. Each side finds out about its own flight.
+    [TestMethod]
+    [DataRow(DtlsProtocols.Dtls12)]
+    [DataRow(DtlsProtocols.Dtls13)]
+    public void OnTimer_FullDatagramsVanish_SendsTheFlightInSmallerOnes(DtlsProtocols version)
+    {
+        using AssociationPair pair = new(version, keyType: DtlsKeyType.Rsa2048);
+        pair.Client.Arrives = pair.Server.Arrives = static datagram => datagram.Length <= 600;
+        pair.Client.Association.Start();
+        pair.Server.Association.Start();
+        pair.Pump();
+        Assert.AreEqual(AssociationState.Handshaking, pair.Client.Association.State);
+
+        for (int second = 0; second < 25; second++)
+        {
+            pair.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        Assert.AreEqual(
+            AssociationState.Connected,
+            pair.Client.Association.State,
+            pair.Log.ToString()
+        );
+        Assert.AreEqual(
+            AssociationState.Connected,
+            pair.Server.Association.State,
+            pair.Log.ToString()
+        );
+        Assert.AreEqual(1200, pair.Server.Association.MaximumDatagramSize);
+    }
+
     // A cookie proves the client's address only once it is verified: a hello with a made-up one ends nothing.
     [TestMethod]
     public void Receive_UnacceptableHelloWithAMadeUpCookie_LeavesTheServerReady()

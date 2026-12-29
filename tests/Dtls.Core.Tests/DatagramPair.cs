@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Threading.Channels;
 
 namespace Dtls.Core.Tests;
@@ -28,11 +29,19 @@ internal sealed class DatagramPair
 
         public int Sent => Volatile.Read(ref _sent);
 
+        // The largest datagram the path takes; a larger one is refused as a socket refuses it.
+        public int Carries { get; set; } = int.MaxValue;
+
         public ValueTask SendAsync(
             ReadOnlyMemory<byte> datagram,
             CancellationToken cancellationToken
         )
         {
+            if (datagram.Length > Carries)
+            {
+                throw new SocketException((int)SocketError.MessageSize);
+            }
+
             byte[] copy = datagram.ToArray();
             int index = Interlocked.Increment(ref _sent) - 1;
             if (filter is null || filter(index, copy))

@@ -9,6 +9,7 @@
 | Authentication | X.509 certificates, both sides; ECDSA (curve-bound), RSA-PSS | X.509 certificates, both sides; ECDSA, RSA-PSS, RSA PKCS #1 |
 | Address validation | Stateless HelloRetryRequest cookie | Stateless HelloVerifyRequest cookie |
 | Reliability | Flight retransmission with ACKs; fragmentation to the path MTU | Flight retransmission; fragmentation to the path MTU |
+| Path MTU | Lowered when the transport refuses a datagram as too large; flights that stay unanswered are tried in smaller fragments (RFC 9147 section 4.4) | The same |
 | After the handshake | KeyUpdate (both ways), NewConnectionId and RequestConnectionId, NewSessionTicket acknowledged and ignored | No renegotiation (refused with no_renegotiation) |
 | Extensions | use_srtp, ALPN, supported_groups, signature_algorithms, cookie, connection_id, record_size_limit | use_srtp, ALPN, extended master secret, renegotiation_info, connection_id, record_size_limit |
 | Connection IDs | In the unified header (RFC 9147 section 9); changed during the connection | `tls12_cid` records (RFC 9146) |

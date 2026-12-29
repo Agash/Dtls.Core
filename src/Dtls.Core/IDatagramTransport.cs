@@ -17,6 +17,10 @@ public interface IDatagramTransport
     /// <param name="datagram">The datagram; valid only until the returned task completes.</param>
     /// <param name="cancellationToken">Cancels the send.</param>
     /// <returns>A task that completes when the datagram has been handed to the path.</returns>
+    /// <exception cref="System.Net.Sockets.SocketException">
+    /// The path does not carry a datagram this large (<see cref="System.Net.Sockets.SocketError.MessageSize"/>): the
+    /// connection goes on with smaller ones. Any other exception ends it.
+    /// </exception>
     ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken);
 
     /// <summary>Receives the next datagram from the peer.</summary>

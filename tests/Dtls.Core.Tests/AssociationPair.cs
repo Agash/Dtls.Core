@@ -7,7 +7,7 @@ namespace Dtls.Core.Tests;
 // Advance moves their clock. Everything happens in the caller's order, so nothing here waits or races.
 internal sealed class AssociationPair : IDisposable
 {
-    private readonly CertificatePair _certificates = new();
+    private readonly CertificatePair _certificates;
     private readonly ManualTimeProvider _time = new();
 
     public AssociationPair(
@@ -15,9 +15,11 @@ internal sealed class AssociationPair : IDisposable
         Action<DtlsConnectionOptions>? client = null,
         Action<DtlsConnectionOptions>? server = null,
         KeyUsageLimits? clientLimits = null,
-        KeyUsageLimits? serverLimits = null
+        KeyUsageLimits? serverLimits = null,
+        DtlsKeyType keyType = DtlsKeyType.EcdsaP256
     )
     {
+        _certificates = new CertificatePair(keyType);
         DtlsClientConnectionOptions clientOptions = _certificates.ClientOptions();
         DtlsServerConnectionOptions serverOptions = _certificates.ServerOptions();
         clientOptions.EnabledProtocols = version;

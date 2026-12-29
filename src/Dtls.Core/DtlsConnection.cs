@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Net;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
@@ -59,6 +60,9 @@ public sealed class DtlsConnection : IAsyncDisposable
     private bool _disposed;
     private long _applicationDropped;
 
+    // The MaximumApplicationDataSize the application was last told of.
+    private int _announcedSize;
+
     private DtlsConnection(IDatagramTransport transport, ProtocolSettings settings)
     {
         _transport = transport;
@@ -79,6 +83,14 @@ public sealed class DtlsConnection : IAsyncDisposable
             Timeout.InfiniteTimeSpan
         );
     }
+
+    /// <summary>
+    /// Occurs when <see cref="MaximumApplicationDataSize"/> has changed: the datagram size was set, the path refused a
+    /// datagram as too large, or the records' connection ID changed length. A protocol that makes its own packets, as
+    /// SCTP does over DTLS (RFC 8261), takes its path MTU from it.
+    /// </summary>
+    /// <remarks>It is raised on the thread that made the change, which a handler must not hold up.</remarks>
+    public event EventHandler? MaximumApplicationDataSizeChanged;
 
     /// <summary>Gets the peer's certificate, which the handshake validated.</summary>
     public X509Certificate2? RemoteCertificate => _association.Negotiated.RemoteCertificate;
@@ -179,7 +191,8 @@ public sealed class DtlsConnection : IAsyncDisposable
 
     /// <summary>
     /// Gets or sets the largest datagram sent. It starts at <see cref="DtlsConnectionOptions.MaximumDatagramSize"/>; setting
-    /// it tells the connection the path MTU changed, as when ICE moves to another candidate pair.
+    /// it tells the connection the path MTU changed, as when ICE moves to another candidate pair. The connection lowers
+    /// it to 1200 or 548 bytes when the transport reports a datagram as too large (RFC 9147 section 4.4).
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The size is under 256 or over 65,507 bytes.</exception>
     public int MaximumDatagramSize
@@ -199,6 +212,8 @@ public sealed class DtlsConnection : IAsyncDisposable
             {
                 _association.MaximumDatagramSize = value;
             }
+
+            AnnounceSize();
         }
     }
 
@@ -431,10 +446,14 @@ public sealed class DtlsConnection : IAsyncDisposable
     /// <returns>False when the peer gave no spare.</returns>
     public bool TryUseNextConnectionId()
     {
+        bool switched;
         lock (_lock)
         {
-            return _association.ConnectionIds.TryUseNext();
+            switched = _association.ConnectionIds.TryUseNext();
         }
+
+        AnnounceSize();
+        return switched;
     }
 
     /// <summary>
@@ -741,7 +760,7 @@ public sealed class DtlsConnection : IAsyncDisposable
             {
                 if (_disposed || !_association.TryDequeue(out datagram))
                 {
-                    return;
+                    break;
                 }
             }
 
@@ -750,6 +769,14 @@ public sealed class DtlsConnection : IAsyncDisposable
                 await _transport
                     .SendAsync(datagram.Memory, cancellationToken)
                     .ConfigureAwait(false);
+            }
+            catch (SocketException error) when (error.SocketErrorCode == SocketError.MessageSize)
+            {
+                lock (_lock)
+                {
+                    _association.DatagramRefused(datagram.Memory.Length);
+                    Observe();
+                }
             }
             catch (Exception error)
                 when (error is not (OperationCanceledException or OutOfMemoryException))
@@ -766,6 +793,32 @@ public sealed class DtlsConnection : IAsyncDisposable
             {
                 datagram.Return();
             }
+        }
+
+        AnnounceSize();
+    }
+
+    // Tells the application of a new MaximumApplicationDataSize, outside the lock.
+    private void AnnounceSize()
+    {
+        lock (_lock)
+        {
+            int size = _association.MaximumApplicationDataSize;
+            if (size == _announcedSize || _association.State != AssociationState.Connected)
+            {
+                return;
+            }
+
+            _announcedSize = size;
+        }
+
+        try
+        {
+            MaximumApplicationDataSizeChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            _logger.SizeHandlerFailed(error);
         }
     }
 

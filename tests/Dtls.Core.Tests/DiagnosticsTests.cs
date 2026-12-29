@@ -95,17 +95,62 @@ public sealed class DiagnosticsTests(TestContext testContext) : ConnectionTest(t
         );
 
     [TestMethod]
-    public async Task MaximumDatagramSize_Lowered_ShrinksWhatOneSendCarries()
+    public async Task MaximumDatagramSize_Lowered_ShrinksWhatOneSendCarriesAndSaysSo()
     {
         await using ConnectionPair pair = await ConnectAsync(DtlsProtocols.Dtls13);
         int before = pair.Client.MaximumApplicationDataSize;
+        List<int> announced = Announced(pair.Client);
 
+        pair.Client.MaximumDatagramSize = 400;
         pair.Client.MaximumDatagramSize = 400;
 
         Assert.AreEqual(before - 800, pair.Client.MaximumApplicationDataSize);
+        Assert.AreSequenceEqual([before - 800], announced);
         _ = await Assert.ThrowsExactlyAsync<ArgumentException>(() =>
             pair.Client.SendAsync(new byte[before], Token).AsTask()
         );
         await CarriesAsync(pair.Client, pair.Server);
+    }
+
+    // RFC 9147 section 4.4: the layer above learns that the path MTU was exceeded, and the connection goes on.
+    [TestMethod]
+    [DataRow(DtlsProtocols.Dtls12)]
+    [DataRow(DtlsProtocols.Dtls13)]
+    public async Task SendAsync_PathRefusesTheDatagram_GoesOnWithSmallerOnes(DtlsProtocols version)
+    {
+        DatagramPair path = new();
+        await using ConnectionPair pair = await ConnectAsync(path, version, static o =>
+            o.MaximumDatagramSize = 1400
+        );
+        int before = pair.Client.MaximumApplicationDataSize;
+        List<int> announced = Announced(pair.Client);
+        path.Client.Carries = 1250;
+
+        await pair.Client.SendAsync(new byte[before], Token);
+
+        Assert.AreEqual(1200, pair.Client.MaximumDatagramSize);
+        Assert.AreSequenceEqual([before - 200], announced);
+        await CarriesAsync(pair.Client, pair.Server);
+    }
+
+    [TestMethod]
+    public async Task MaximumApplicationDataSizeChanged_HandlerThrows_IsLoggedAndTheConnectionGoesOn()
+    {
+        await using ConnectionPair pair = await ConnectAsync(DtlsProtocols.Dtls13);
+        pair.Client.MaximumApplicationDataSizeChanged += static (_, _) =>
+            throw new InvalidOperationException("broken handler");
+
+        pair.Client.MaximumDatagramSize = 400;
+
+        await Log.WaitForAsync("A handler of MaximumApplicationDataSizeChanged failed", Token);
+        await TalkAsync(pair);
+    }
+
+    private static List<int> Announced(DtlsConnection connection)
+    {
+        List<int> sizes = [];
+        connection.MaximumApplicationDataSizeChanged += (_, _) =>
+            sizes.Add(connection.MaximumApplicationDataSize);
+        return sizes;
     }
 }

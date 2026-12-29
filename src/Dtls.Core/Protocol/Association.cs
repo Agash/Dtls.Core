@@ -271,6 +271,24 @@ internal sealed class Association : IDisposable
         return any;
     }
 
+    // The path refused a datagram as too large (RFC 9147 section 4.4). It is lost; what follows is sent smaller, a
+    // handshake flight at once. One larger than the size now is of a flight that has gone again already.
+    public void DatagramRefused(int length)
+    {
+        if (IsOver || length > MaximumDatagramSize)
+        {
+            return;
+        }
+
+        int size = PathSizes.Below(length);
+        Logger.DatagramTooLarge(length, Math.Min(size, MaximumDatagramSize));
+        if (size < length)
+        {
+            MaximumDatagramSize = size;
+            _context.Flights.SizeLowered();
+        }
+    }
+
     // The next datagram that goes back to where the last received one came from.
     public bool TryDequeueToSender(out OutgoingDatagram datagram)
     {

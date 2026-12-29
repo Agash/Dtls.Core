@@ -10,12 +10,20 @@ namespace Dtls.Core.Protocol;
 // first is acknowledged, and what comes up after the handshake waits for the flight before it.
 internal sealed class FlightSender(RecordWriter records, ProtocolSettings settings, ILogger logger)
 {
+    // RFC 9147 section 4.4 suggests two or three retransmissions before smaller records are tried.
+    private const int TimeoutsAtFullSize = 2;
+
     private static readonly TimeSpan _maximumTimeout = TimeSpan.FromSeconds(60);
 
     private readonly WireWriter _scratch = new(512);
     private readonly Queue<(Func<Flight> Build, Action? Acknowledged)> _waiting = [];
     private Flight? _last;
     private Action? _acknowledged;
+    private int _timeouts;
+
+    // The largest datagram a flight is sent in, once full ones went unanswered. Only flights keep to it: a datagram
+    // that was merely lost says nothing about the path the application's data takes.
+    private int _sizeLimit = int.MaxValue;
 
     // The message_seq of the next handshake message.
     public ushort NextSequence { get; set; }
@@ -59,7 +67,8 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
     {
         _last = flight;
         _acknowledged = null;
-        flight.Transmit(records, _scratch);
+        _timeouts = 0;
+        Transmit(flight);
         Timeout = settings.InitialRetransmissionTimeout;
         Deadline = expectsAnswer ? In(Timeout) : long.MaxValue;
     }
@@ -69,7 +78,7 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
     {
         Flight flight = new();
         flight.AddMessage(0, message);
-        flight.Transmit(records, _scratch);
+        Transmit(flight);
     }
 
     // Sends a message after the handshake, once the flight that is out has been acknowledged. It is made when its turn
@@ -117,6 +126,16 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
         SendWaiting();
     }
 
+    // The path refused a datagram as too large, and the size has been lowered: the flight that is out goes again in
+    // fragments that fit (RFC 9147 section 4.4).
+    public void SizeLowered()
+    {
+        if (IsWaiting)
+        {
+            Resend();
+        }
+    }
+
     // Sends the last flight again.
     public void Resend()
     {
@@ -127,7 +146,7 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
 
         Retransmissions++;
         DtlsMetrics.Retransmissions.Add(1);
-        flight.Transmit(records, _scratch);
+        Transmit(flight);
     }
 
     public void OnTimer(long now)
@@ -140,8 +159,21 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
         // RFC 6347 section 4.2.4.1: the timer doubles on each retransmission, up to 60 seconds.
         Timeout = TimeSpan.FromTicks(Math.Min(Timeout.Ticks * 2, _maximumTimeout.Ticks));
         logger.Retransmitting(Timeout);
+        if (++_timeouts > TimeoutsAtFullSize)
+        {
+            _sizeLimit = PathSizes.Below(Math.Min(_sizeLimit, records.Datagrams.MaximumSize));
+        }
+
         Resend();
         Deadline = In(Timeout);
+    }
+
+    private void Transmit(Flight flight)
+    {
+        int size = records.Datagrams.MaximumSize;
+        records.Datagrams.Resize(Math.Min(size, _sizeLimit));
+        flight.Transmit(records, _scratch);
+        records.Datagrams.Resize(size);
     }
 
     private void SendWaiting()
