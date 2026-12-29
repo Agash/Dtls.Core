@@ -91,6 +91,27 @@ server sets it too, and names a `TLS_PSK_WITH_` suite in `CipherSuites` for DTLS
 
 A server that also has a certificate serves clients of both kinds.
 
+## Resuming sessions
+
+A client that connects to the same server again can resume its session: the handshake is shorter and carries
+no certificates. The client keeps the session, the server nothing.
+
+```csharp
+DtlsSessionCache cache = new();                       // one for all connections of a client
+DtlsClientConnectionOptions client = new() { SessionCache = cache };
+
+DtlsSessionTickets tickets = new(TimeSpan.FromHours(12));  // one for all connections of a service
+DtlsServerConnectionOptions server = new() { SessionTickets = tickets };
+```
+
+`DtlsConnection.IsResumed` says whether it was. `RemoteCertificate` is the one from the full handshake, and it
+is validated again each time with the options of the new connection, so a certificate that is no longer trusted
+is refused. A session ends when the tickets' lifetime since its full handshake has passed; resuming it does not
+extend it. Sessions are kept by `TargetHost`; a client without one uses a cache for each server.
+
+DTLS 1.3 still makes an ephemeral key exchange when it resumes, and DTLS 1.2 does not: whoever learns a ticket
+key can read the DTLS 1.2 connections it covers. The keys are replaced once per lifetime.
+
 ## Transports
 
 A connection runs over an `IDatagramTransport`: send and receive whole datagrams to and from one peer.
@@ -194,13 +215,14 @@ does not finish within `HandshakeTimeout` throws `TimeoutException`. Once connec
 | Versions | DTLS 1.2, DTLS 1.3 |
 | DTLS 1.3 cipher suites | `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256`, `TLS_AES_128_CCM_SHA256` (`TLS_AES_128_CCM_8_SHA256` is left out: RFC 9147 section 4.5.3 forbids it without extra forgery safeguards) |
 | DTLS 1.2 cipher suites | `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`, `..._AES_256_GCM_SHA384`, `..._CHACHA20_POLY1305_SHA256`, and the `ECDHE_RSA` equivalents; `TLS_ECDHE_ECDSA_WITH_AES_128_CCM` and `..._AES_256_CCM` (RFC 7251); `..._AES_128_CCM_8` and `..._AES_256_CCM_8` when named in `CipherSuites`, for CoAP (RFC 7252), with RFC 9147's limit of 128 failed records per key. AES-CCM runs where .NET provides `AesCcm`: Windows and Linux, not macOS |
+| Session resumption | tickets, in DTLS 1.2 (RFC 5077) and DTLS 1.3 (RFC 9846) |
 | Pre-shared keys | DTLS 1.3 with an ephemeral key exchange, or alone with `UsePreSharedKeyAlone`; DTLS 1.2 `TLS_ECDHE_PSK_WITH_` AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 and AES-128-CCM (RFC 8442, RFC 7905), and when named AES-128-CCM-8 and the `TLS_PSK_WITH_` suites with AES-GCM, AES-CCM, AES-CCM-8 and ChaCha20-Poly1305 (RFC 5487, RFC 6655) |
 | Groups | X25519, P-256, P-384; in DTLS 1.3 also the post-quantum X25519MLKEM768 (RFC 10024) where .NET provides `MLKem`. A client names it and a server asks for it along with its cookie; `SendPostQuantumKeyShare` sends the 1216-byte share at once |
 | Signatures | ECDSA with SHA-256 and SHA-384, RSA-PSS, RSA PKCS #1 (DTLS 1.2) |
 | DTLS 1.3 | HelloRetryRequest with cookie, ACKs, KeyUpdate, record number encryption, NewConnectionId and RequestConnectionId |
 | DTLS 1.2 | extended master secret (required by default), `renegotiation_info`, HelloVerifyRequest cookie |
 | Both | `use_srtp`, ALPN, connection IDs and peer address updates, `record_size_limit`, the keying material exporter |
-| Not implemented | session resumption, 0-RTT, renegotiation (refused), DTLS 1.0, compression |
+| Not implemented | 0-RTT, renegotiation (refused), DTLS 1.0, compression |
 
 ## Interoperability
 
@@ -209,8 +231,8 @@ implementations, in both roles where the peer has them:
 
 | Peer | Versions | Dtls.Core as client | Dtls.Core as server | DTLS-SRTP |
 | --- | --- | --- | --- | --- |
-| wolfSSL 5.9 (Linux) | 1.3, 1.2, and either; connection IDs and pre-shared keys in both | yes | yes | yes |
-| OpenSSL (Linux, macOS) | 1.2; pre-shared keys | yes | yes | yes |
+| wolfSSL 5.9 (Linux) | 1.3, 1.2, and either; connection IDs, pre-shared keys and resumption in both | yes | yes | yes |
+| OpenSSL (Linux, macOS) | 1.2; pre-shared keys and resumption | yes | yes | yes |
 | Schannel (Windows) | 1.2 | yes | yes | yes |
 | Network.framework (macOS) | 1.2 | yes | yes | not in its API |
 | LibreSSL (macOS) | 1.2 | | yes, with `RequireExtendedMasterSecret` off | yes |

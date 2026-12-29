@@ -8,7 +8,8 @@ namespace Dtls.Core.Tests;
 internal sealed class AssociationPair : IDisposable
 {
     private readonly CertificatePair _certificates;
-    private readonly ManualTimeProvider _time = new();
+    private readonly bool _ownsCertificates;
+    private readonly ManualTimeProvider _time;
 
     public AssociationPair(
         DtlsProtocols version,
@@ -16,10 +17,14 @@ internal sealed class AssociationPair : IDisposable
         Action<DtlsConnectionOptions>? server = null,
         KeyUsageLimits? clientLimits = null,
         KeyUsageLimits? serverLimits = null,
-        DtlsKeyType keyType = DtlsKeyType.EcdsaP256
+        DtlsKeyType keyType = DtlsKeyType.EcdsaP256,
+        CertificatePair? certificates = null,
+        ManualTimeProvider? time = null
     )
     {
-        _certificates = new CertificatePair(keyType);
+        _certificates = certificates ?? new CertificatePair(keyType);
+        _ownsCertificates = certificates is null;
+        _time = time ?? new ManualTimeProvider();
         DtlsClientConnectionOptions clientOptions = _certificates.ClientOptions();
         DtlsServerConnectionOptions serverOptions = _certificates.ServerOptions();
         clientOptions.EnabledProtocols = version;
@@ -80,7 +85,10 @@ internal sealed class AssociationPair : IDisposable
     {
         Client.Dispose();
         Server.Dispose();
-        _certificates.Dispose();
+        if (_ownsCertificates)
+        {
+            _certificates.Dispose();
+        }
     }
 
     internal sealed class Peer : IDisposable

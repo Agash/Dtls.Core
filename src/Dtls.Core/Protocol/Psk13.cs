@@ -11,9 +11,26 @@ internal sealed record Psk13(
     HashAlgorithmName Hash
 )
 {
-    private const string ExternalLabel = "ext binder";
+    // The session the key resumes; null for a key from elsewhere.
+    public Session? Session { get; private init; }
+
+    // The label that keeps the two kinds apart (RFC 9846 section 7.1).
+    private string Label => Session is null ? "ext binder" : "res binder";
 
     public static Psk13 From(DtlsPreSharedKey key) => new(key.Identity, key.Key, key.HashAlgorithm);
+
+    // A session's key goes with cipher suites of its own suite's hash.
+    public static Psk13 From(ReadOnlyMemory<byte> ticket, Session session) =>
+        new(
+            ticket,
+            session.Secret,
+            CipherSuiteInfo.TryGet(session.Suite, out CipherSuiteInfo suite)
+                ? suite.PrfHash
+                : default
+        )
+        {
+            Session = session,
+        };
 
     // The binder for a ClientHello that follows the messages in the transcript.
     public byte[] Binder(Transcript before, ReadOnlySpan<byte> clientHello, int bindersLength) =>
@@ -21,7 +38,7 @@ internal sealed record Psk13(
             Hash,
             KeySchedule13.DtlsPrefix,
             Key.Span,
-            ExternalLabel,
+            Label,
             before.HashWithPartial(
                 Hash,
                 HandshakeType.ClientHello,

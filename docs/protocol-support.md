@@ -7,10 +7,11 @@
 | Key exchange | X25519MLKEM768 (RFC 10024) where the platform has ML-KEM; ECDHE on X25519, P-256, P-384 | ECDHE on X25519, P-256, P-384 |
 | Cipher suites | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, AES-128-CCM | ECDHE-ECDSA/RSA with AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305; ECDHE-ECDSA with AES-CCM, and AES-CCM-8 when named; ECDHE-PSK with AES-GCM, ChaCha20-Poly1305 and AES-128-CCM, and when named AES-128-CCM-8 and plain PSK |
 | Authentication | X.509 certificates, both sides; ECDSA (curve-bound), RSA-PSS; external pre-shared keys with ECDHE, or alone when both sides ask for it | X.509 certificates, both sides; ECDSA, RSA-PSS, RSA PKCS #1; pre-shared keys (RFC 4279), whose identity hint is ignored and never sent |
+| Session resumption | Tickets (RFC 9846 section 4.7.1), one after each handshake, with ECDHE | Tickets (RFC 5077), only for sessions with the extended master secret |
 | Address validation | Stateless HelloRetryRequest cookie | Stateless HelloVerifyRequest cookie |
 | Reliability | Flight retransmission with ACKs; fragmentation to the path MTU | Flight retransmission; fragmentation to the path MTU |
 | Path MTU | Lowered when the transport refuses a datagram as too large; flights that stay unanswered are tried in smaller fragments (RFC 9147 section 4.4) | The same |
-| After the handshake | KeyUpdate (both ways), NewConnectionId and RequestConnectionId, NewSessionTicket acknowledged and ignored | No renegotiation (refused with no_renegotiation) |
+| After the handshake | KeyUpdate (both ways), NewConnectionId and RequestConnectionId, NewSessionTicket | No renegotiation (refused with no_renegotiation) |
 | Extensions | use_srtp, ALPN, supported_groups, signature_algorithms, cookie, connection_id, record_size_limit | use_srtp, ALPN, extended master secret, renegotiation_info, connection_id, record_size_limit |
 | Connection IDs | In the unified header (RFC 9147 section 9); changed during the connection | `tls12_cid` records (RFC 9146) |
 | Moving peers | Followed to a new address once a return routability check (draft-ietf-tls-dtls-rrc) shows it answers, or at once when the application validates addresses | The same (RFC 9146 section 6) |
@@ -19,7 +20,7 @@
 ## Not supported, deliberately
 
 - **0-RTT (early data).** DTLS makes replay of early data easy; it is not offered or accepted.
-- **Session resumption** and **raw public keys (RFC 7250)**: not yet.
+- **Raw public keys (RFC 7250)**: not yet.
 - **DTLS 1.0**: deprecated by RFC 8996.
 - **Renegotiation and compression**: never negotiated.
 
@@ -69,6 +70,12 @@ feeds thousands of random and mutated datagrams during and after handshakes):
 - **A pre-shared key is proven before it is used.** A DTLS 1.3 server checks the binder of the one key it
   chose, after the client has proven its address when cookies are exchanged, and looks at no more than 8
   identities. A DTLS 1.2 handshake with another key fails to authenticate the client's Finished and times out.
+
+- **A resumed session is no weaker than its first handshake.** Tickets are sealed with AES-256-GCM under keys
+  that stay in memory and are replaced once per lifetime. The peer's certificate is validated again, a server
+  that requires a client certificate takes no ticket without one, and resuming does not extend the lifetime,
+  which is at most 7 days. A client uses each session once, except a DTLS 1.2 one the server resumed without
+  giving a new ticket.
 
 ## Closing
 

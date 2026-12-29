@@ -13,15 +13,5 @@ internal sealed record EncryptedExtensions(Extensions Extensions)
         return new EncryptedExtensions(extensions);
     }
 
-    public void Encode(WireWriter writer)
-    {
-        if (Extensions.Types.Any())
-        {
-            Extensions.Encode(writer);
-        }
-        else
-        {
-            writer.WriteUInt16(0);
-        }
-    }
+    public void Encode(WireWriter writer) => Extensions.Encode(writer);
 }

@@ -20,7 +20,9 @@ internal abstract class Handshake13 : HandshakeFlow
     {
         Transcript = transcript;
         Negotiated.CipherSuite = suite;
-        Negotiated.PreSharedKeyIdentity = psk?.Identity;
+        Negotiated.PreSharedKeyIdentity = psk is { Session: null }
+            ? psk.Identity
+            : default(ReadOnlyMemory<byte>?);
         Secrets = new Secrets13(context, psk is null ? [] : psk.Key.Span);
     }
 
@@ -150,6 +152,11 @@ internal abstract class Handshake13 : HandshakeFlow
     {
         Step = HandshakeStep.Done;
         Secrets.ForgetHandshakeSecrets();
+        if (Context.Sessions.IsEnabled)
+        {
+            Secrets.DeriveResumptionSecret(TranscriptHash());
+        }
+
         Result = Secrets;
     }
 

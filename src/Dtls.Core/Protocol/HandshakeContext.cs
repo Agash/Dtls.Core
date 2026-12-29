@@ -34,6 +34,7 @@ internal sealed class HandshakeContext : IDisposable
         Acknowledgements = new Acknowledgements(Writer, Reassembler, settings.TimeProvider, logger);
         ConnectionIds = new ConnectionIds(this);
         Extensions = new ExtensionNegotiation(this);
+        Sessions = new SessionResumption(this);
     }
 
     public ProtocolSettings Settings { get; }
@@ -58,6 +59,8 @@ internal sealed class HandshakeContext : IDisposable
     public ConnectionIds ConnectionIds { get; }
 
     public ExtensionNegotiation Extensions { get; }
+
+    public SessionResumption Sessions { get; }
 
     public Negotiated Negotiated { get; } = new();
 
@@ -87,9 +90,12 @@ internal sealed class HandshakeContext : IDisposable
         Writer.Datagrams.Flush();
     }
 
-    // Validates the peer's certificate chain and keeps its certificate.
-    public void AcceptCertificate(ImmutableArray<byte[]> chain) =>
+    // Validates the peer's certificate chain and keeps it.
+    public void AcceptCertificate(ImmutableArray<byte[]> chain)
+    {
         Negotiated.RemoteCertificate = Settings.Validator.Validate(_owner, chain);
+        Negotiated.RemoteChain = chain;
+    }
 
     // Takes the version the hellos chose.
     public void SelectVersion(DtlsProtocols version)

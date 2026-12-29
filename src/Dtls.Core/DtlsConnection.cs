@@ -93,6 +93,12 @@ public sealed class DtlsConnection : IAsyncDisposable
     public event EventHandler? MaximumApplicationDataSizeChanged;
 
     /// <summary>
+    /// Gets a value indicating whether the handshake resumed an earlier session, which authenticated the peer; see <see
+    /// cref="DtlsClientConnectionOptions.SessionCache"/> and <see cref="DtlsServerConnectionOptions.SessionTickets"/>.
+    /// </summary>
+    public bool IsResumed => _association.Negotiated.IsResumed;
+
+    /// <summary>
     /// Gets the identity of the pre-shared key that authenticated both sides, by which a server knows its client; null
     /// when they were authenticated by certificate.
     /// </summary>
@@ -110,7 +116,7 @@ public sealed class DtlsConnection : IAsyncDisposable
     /// <summary>Gets the cipher suite the handshake chose.</summary>
     public TlsCipherSuite NegotiatedCipherSuite => _association.Negotiated.CipherSuite.Suite;
 
-    /// <summary>Gets the group the key exchange ran on; 0 when a pre-shared key was used without one.</summary>
+    /// <summary>Gets the group the key exchange ran on; 0 when there was none, with a pre-shared key used alone or a resumed DTLS 1.2 session.</summary>
     public DtlsNamedGroup NegotiatedGroup => _association.Negotiated.Group;
 
     /// <summary>Gets the application protocol ALPN chose; default when none was negotiated.</summary>

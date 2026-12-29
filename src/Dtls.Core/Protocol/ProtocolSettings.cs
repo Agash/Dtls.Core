@@ -39,6 +39,15 @@ internal sealed class ProtocolSettings : IDisposable
 
     public LocalCredential? Credential { get; private init; }
 
+    // Where a client keeps sessions to resume; null when it resumes none.
+    public DtlsSessionCache? SessionCache { get; private init; }
+
+    // What a server makes tickets with; null when it issues none.
+    public DtlsSessionTickets? SessionTickets { get; private init; }
+
+    // The server's name; empty when the client has none for it.
+    public string TargetHost { get; private init; } = "";
+
     // The keys a client offers.
     public ImmutableArray<DtlsPreSharedKey> PreSharedKeys { get; private init; } = [];
 
@@ -126,6 +135,8 @@ internal sealed class ProtocolSettings : IDisposable
         )
         {
             Credential = credential,
+            SessionCache = ssl.AllowTlsResume ? options.SessionCache : null,
+            TargetHost = ssl.TargetHost ?? "",
             PreSharedKeys = [.. options.PreSharedKeys],
             CipherSuites = Usable(options, psk, tls13: false, static _ => true),
             CipherSuites13 = Usable(options, psk, tls13: true, static _ => true),
@@ -160,6 +171,7 @@ internal sealed class ProtocolSettings : IDisposable
         )
         {
             Credential = credential,
+            SessionTickets = ssl.AllowTlsResume ? options.SessionTickets : null,
             PreSharedKeySelector = options.PreSharedKeySelector,
             CipherSuites = Usable(options, psk, tls13: false, authentication =>
                 authentication == credential?.Authentication

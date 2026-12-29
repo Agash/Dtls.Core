@@ -65,7 +65,6 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
     // The HelloRetryRequest for the suite, a group and a cookie; the same when it is sent and when the transcript is
     // rebuilt from the cookie.
     private static ServerHello RetryRequest(
-        ClientHello hello,
         CipherSuiteInfo suite,
         DtlsNamedGroup group,
         byte[] cookie
@@ -83,7 +82,8 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
         _ = extensions.Add(ExtensionType.Cookie, Messages13.Cookie(cookie));
         return new ServerHello(
             Messages13.HelloRetryRequestRandom.ToArray(),
-            hello.SessionId,
+            // RFC 9147 section 5: the client's legacy_session_id is not echoed.
+            [],
             (ushort)suite.Suite,
             extensions
         );
@@ -295,18 +295,25 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
     {
         for (int i = 0; i < Math.Min(offered.Identities.Length, MaximumIdentities); i++)
         {
-            if (
-                Settings.PreSharedKeySelector?.Invoke(offered.Identities[i].Identity) is not { } key
-            )
+            byte[] identity = offered.Identities[i].Identity;
+            Psk13 psk;
+            if (Context.Sessions.Open(identity, DtlsProtocols.Dtls13) is { } session)
+            {
+                psk = Psk13.From(identity, session);
+            }
+            else if (Settings.PreSharedKeySelector?.Invoke(identity) is { } key)
+            {
+                psk = Psk13.From(key);
+            }
+            else
             {
                 continue;
             }
 
-            CipherSuiteInfo suite = SuitesOffered(hello)
-                .FirstOrDefault(s => s.PrfHash == key.HashAlgorithm);
+            CipherSuiteInfo suite = SuitesOffered(hello).FirstOrDefault(s => s.PrfHash == psk.Hash);
             if (suite.Suite != default)
             {
-                return (suite, new SelectedPsk(Psk13.From(key), i));
+                return (suite, new SelectedPsk(psk, i));
             }
         }
 
@@ -331,7 +338,7 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
         AnswerAndForget(
             message,
             HandshakeType.ServerHello,
-            RetryRequest(hello, suite, group, cookie).Encode
+            RetryRequest(suite, group, cookie).Encode
         );
     }
 
@@ -363,7 +370,7 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
         transcript.Add13(HandshakeType.MessageHash, content.FirstHelloHash);
         transcript.Add13(
             HandshakeType.ServerHello,
-            Context.Flights.Encode(RetryRequest(hello, choice.Suite, content.Group, cookie).Encode)
+            Context.Flights.Encode(RetryRequest(choice.Suite, content.Group, cookie).Encode)
         );
 
         // The HelloRetryRequest was this server's message 0; the ServerHello is 1.

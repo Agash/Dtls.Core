@@ -24,6 +24,14 @@ public sealed class DtlsServerConnectionOptions : DtlsConnectionOptions
     public Func<ReadOnlyMemory<byte>, DtlsPreSharedKey?>? PreSharedKeySelector { get; set; }
 
     /// <summary>
+    /// Gets or sets what the server makes session tickets with, which let a client resume its session with a shorter
+    /// handshake; null by default, which issues and accepts none. The client's certificate is validated again each
+    /// time. Clients with a pre-shared key get no tickets. <see
+    /// cref="SslServerAuthenticationOptions.AllowTlsResume"/> turned off leaves it unused.
+    /// </summary>
+    public DtlsSessionTickets? SessionTickets { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether the client must prove its address with a cookie before the server does
     /// any expensive work (RFC 6347 section 4.2.1), which keeps the server from being used to amplify traffic at a
     /// forged address. Costs one round trip; a path already verified (by ICE, in WebRTC) may turn it off. True by

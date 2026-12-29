@@ -9,19 +9,17 @@ namespace Dtls.Core.Protocol;
 // The client's side until the server has chosen the version: the ClientHello, sent again with the cookie or key share
 // the server asks for (RFC 6347 section 4.2.1, RFC 9147 section 5.1). It offers every version this side allows: DTLS
 // 1.3 through supported_versions and a key share, DTLS 1.2 through the legacy fields and its extensions.
-internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(context)
+internal sealed class ClientStart : HandshakeFlow
 {
     // The hellos as DTLS 1.3 hashes them: DTLS 1.2's transcript starts with the last ClientHello alone.
     private readonly Transcript _hellos = new();
     private readonly List<KeyExchange13> _offers = [];
 
+    // The session offered to be resumed, the first choice of what is.
+    private readonly CachedSession? _session;
+
     // The pre-shared keys offered in DTLS 1.3, in the order they are named.
-    private ImmutableArray<Psk13> _psks =
-    [
-        .. context
-            .Settings.PreSharedKeys.Select(Psk13.From)
-            .Where(psk => context.Settings.CipherSuites13.Any(s => s.PrfHash == psk.Hash)),
-    ];
+    private ImmutableArray<Psk13> _psks;
     private HandshakeMessage _clientHello;
     private byte[] _cookie12 = [];
     private byte[] _cookie13 = [];
@@ -29,9 +27,22 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
     // The suite of the HelloRetryRequest that was answered.
     private CipherSuiteInfo? _retried;
 
+    public ClientStart(HandshakeContext context)
+        : base(context)
+    {
+        _session = context.Sessions.Take();
+        IEnumerable<Psk13> keys = Settings.PreSharedKeys.Select(Psk13.From);
+        if (_session is { Session.Protocol: DtlsProtocols.Dtls13 } session)
+        {
+            keys = keys.Prepend(Psk13.From(session.Ticket, session.Session));
+        }
+
+        _psks = [.. keys.Where(psk => Settings.CipherSuites13.Any(s => s.PrfHash == psk.Hash))];
+    }
+
     public void Send()
     {
-        if (Settings.Allows13 && _offers.Count == 0)
+        if (Settings.Allows13 && _offers.Count == 0 && _retried is null)
         {
             OfferKeyExchanges();
         }
@@ -40,7 +51,7 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
         OfferedPsks? psks = OfferPsks(extensions);
         ClientHello hello = new(
             Context.LocalRandom,
-            [],
+            _session is { Session.Protocol: DtlsProtocols.Dtls12 } ? _session.SessionId : [],
             _cookie12,
             [
                 .. (Settings.Allows13 ? Settings.CipherSuites13 : []).Select(static s =>
@@ -116,6 +127,14 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
                 .Add(ExtensionType.EcPointFormats, HelloExtensions.PointFormats())
                 .Add(ExtensionType.ExtendedMasterSecret, [])
                 .Add(ExtensionType.RenegotiationInfo, HelloExtensions.EmptyRenegotiationInfo());
+            if (Settings.SessionCache is not null)
+            {
+                // RFC 5077 section 3.2: an empty ticket asks for one.
+                _ = extensions.Add(
+                    ExtensionType.SessionTicket,
+                    _session is { Session.Protocol: DtlsProtocols.Dtls12 } ? _session.Ticket : []
+                );
+            }
         }
 
         Context.Extensions.Offer(extensions);
@@ -144,26 +163,34 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
     // Names the pre-shared keys in the last extension (RFC 9846 section 4.3.11), with room for their binders.
     private OfferedPsks? OfferPsks(Extensions extensions)
     {
-        if (!Settings.Allows13 || _psks.IsEmpty)
+        if (!Settings.Allows13 || (_psks.IsEmpty && Settings.SessionCache is null))
         {
             return null;
         }
 
+        // A client that would resume a later session names the modes too, or gets no ticket (RFC 9846 section 4.3.9).
+        _ = extensions.Add(
+            ExtensionType.PskKeyExchangeModes,
+            Settings.UsePskAlone
+                ? Messages13.PskModes(PskKeyExchangeMode.KeyOnly, PskKeyExchangeMode.KeyExchange)
+                : Messages13.PskModes(PskKeyExchangeMode.KeyExchange)
+        );
+        if (_psks.IsEmpty)
+        {
+            return null;
+        }
+
+        DateTimeOffset now = Settings.TimeProvider.GetUtcNow();
         OfferedPsks offered = new(
-            [.. _psks.Select(static psk => new PskIdentity(psk.Identity.ToArray(), 0))],
+            [
+                .. _psks.Select(psk => new PskIdentity(
+                    psk.Identity.ToArray(),
+                    psk.Session is null ? 0 : _session?.ObfuscatedAge(now) ?? 0
+                )),
+            ],
             [.. _psks.Select(static psk => new byte[Prf.HashSize(psk.Hash)])]
         );
-        _ = extensions
-            .Add(
-                ExtensionType.PskKeyExchangeModes,
-                Settings.UsePskAlone
-                    ? Messages13.PskModes(
-                        PskKeyExchangeMode.KeyOnly,
-                        PskKeyExchangeMode.KeyExchange
-                    )
-                    : Messages13.PskModes(PskKeyExchangeMode.KeyExchange)
-            )
-            .Add(ExtensionType.PreSharedKey, offered.ToArray());
+        _ = extensions.Add(ExtensionType.PreSharedKey, offered.ToArray());
         return offered;
     }
 
@@ -273,7 +300,12 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
         {
             return Continue(
                 DtlsProtocols.Dtls12,
-                () => new ClientHandshake12(Context, _clientHello),
+                () =>
+                    new ClientHandshake12(
+                        Context,
+                        _clientHello,
+                        _session is { Session.Protocol: DtlsProtocols.Dtls12 } ? _session : null
+                    ),
                 message
             );
         }

@@ -9,6 +9,7 @@ namespace Dtls.Core.Protocol;
 internal abstract class Handshake12(HandshakeContext context) : HandshakeFlow(context)
 {
     private RecordCipher? _read;
+    private RecordCipher? _write;
 
     public override HandshakePosition Position
     {
@@ -52,35 +53,43 @@ internal abstract class Handshake12(HandshakeContext context) : HandshakeFlow(co
     {
         Transcript.Dispose();
         _read?.Dispose();
+        _write?.Dispose();
         if (Result is null)
         {
             Secrets?.Dispose();
         }
     }
 
-    // Epoch 1's keys, once the client's key exchange is in the transcript. The read keys wait for the peer's
-    // ChangeCipherSpec; the caller installs the write keys when this side sends its own.
-    protected RecordCipher DeriveKeys(byte[] premasterSecret)
+    // The keys of a full handshake, once the client's key exchange is in the transcript.
+    protected void DeriveKeys(byte[] premasterSecret) =>
+        Use(new Secrets12(Context, premasterSecret, ExtendedMasterSecret ? TranscriptHash() : []));
+
+    // The keys of a resumed session, once both randoms are known.
+    protected void Resume(Session session)
     {
-        Secrets?.Dispose();
-        _read?.Dispose();
-        Secrets = new Secrets12(
-            Context,
-            premasterSecret,
-            ExtendedMasterSecret ? TranscriptHash() : []
-        );
-        _read = Secrets.RecordCipher(fromClient: !IsClient);
-        return Secrets.RecordCipher(fromClient: IsClient);
+        // RFC 7627 section 5.3: only sessions with the extended master secret are kept, and one that had it goes on
+        // with it.
+        if (!ExtendedMasterSecret)
+        {
+            throw DtlsException.HandshakeFailure(
+                "the peer resumes a session without its extended master secret"
+            );
+        }
+
+        Context.Sessions.Resume(session);
+        Use(new Secrets12(Context, session));
     }
 
-    protected HandshakeMessage Finished()
+    // Ends a flight with this side's ChangeCipherSpec and Finished, and sends it. The last flight of the handshake
+    // expects no answer: it is sent again only when the peer's arrives again.
+    protected void SendFinished(Flight flight, bool expectsAnswer)
     {
-        byte[] verifyData = VerifyData(fromClient: IsClient);
-        HandshakeMessage finished = Context.Flights.Message(HandshakeType.Finished, writer =>
-            writer.WriteBytes(verifyData)
-        );
-        Transcript.Add(finished);
-        return finished;
+        // ! The keys are derived before either Finished.
+        Context.Writer.Install(_write!);
+        _write = null;
+        flight.AddChangeCipherSpec(0);
+        flight.AddMessage(1, Finished());
+        Context.SendFlight(flight, expectsAnswer);
     }
 
     protected void ReceiveFinished(HandshakeMessage message)
@@ -104,7 +113,28 @@ internal abstract class Handshake12(HandshakeContext context) : HandshakeFlow(co
     protected DtlsException Unexpected(HandshakeMessage message) =>
         DtlsException.Unexpected($"{message.Type} where the {Context.Role} expected {Step}");
 
-    // ! The client's key exchange, which makes the secrets, comes before either Finished.
+    private HandshakeMessage Finished()
+    {
+        byte[] verifyData = VerifyData(fromClient: IsClient);
+        HandshakeMessage finished = Context.Flights.Message(HandshakeType.Finished, writer =>
+            writer.WriteBytes(verifyData)
+        );
+        Transcript.Add(finished);
+        return finished;
+    }
+
+    // Epoch 1's keys. The read keys wait for the peer's ChangeCipherSpec, the write keys for this side's.
+    private void Use(Secrets12 secrets)
+    {
+        Secrets?.Dispose();
+        _read?.Dispose();
+        _write?.Dispose();
+        Secrets = secrets;
+        _read = secrets.RecordCipher(fromClient: !IsClient);
+        _write = secrets.RecordCipher(fromClient: IsClient);
+    }
+
+    // ! The secrets are derived before either Finished.
     private byte[] VerifyData(bool fromClient) => Secrets!.VerifyData(fromClient, TranscriptHash());
 
     private byte[] TranscriptHash() => Transcript.Hash(Negotiated.CipherSuite.PrfHash);

@@ -23,6 +23,13 @@ public sealed class DtlsClientConnectionOptions : DtlsConnectionOptions
     public IReadOnlyList<DtlsPreSharedKey> PreSharedKeys { get; set; } = [];
 
     /// <summary>
+    /// Gets or sets where the client keeps the sessions its servers let it resume, which makes the next handshake shorter;
+    /// null by default, which resumes none. The server's certificate is validated again each time. <see
+    /// cref="SslClientAuthenticationOptions.AllowTlsResume"/> turned off leaves it unused.
+    /// </summary>
+    public DtlsSessionCache? SessionCache { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether the first DTLS 1.3 message already carries a key share for the
     /// post-quantum group X25519MLKEM768 (RFC 10024), next to the X25519 one. The share takes that message into a
     /// second datagram, which some DTLS servers do not accept. False by default: the group is then only named, and a

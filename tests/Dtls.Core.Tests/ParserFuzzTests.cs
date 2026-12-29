@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Security.Authentication;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
+using Dtls.Core.Wire;
 
 namespace Dtls.Core.Tests;
 
@@ -52,18 +53,45 @@ public sealed class ParserFuzzTests(TestContext testContext) : ConnectionTest(te
                 messages.TryGetValue(type, out List<byte[]>? seeds),
                 $"no {type} captured"
             );
-            decode(seeds[0]); // the seed itself decodes
-            Fuzz(type.ToString(), seeds, input =>
-            {
-                try
-                {
-                    decode(input);
-                }
-                catch (DtlsException)
-                {
-                    // Refused as malformed: what a decoder is for.
-                }
-            });
+            FuzzDecoder(type.ToString(), seeds, decode);
+        }
+    }
+
+    // The messages of pre-shared keys and tickets, which the captured handshakes do not have.
+    [TestMethod]
+    public void KeyAndTicketDecoders_MutatedMessages_FailOnlyWithDtlsException()
+    {
+        EcdhParameters parameters = new(DtlsNamedGroup.X25519, new byte[32]);
+        NewSessionTicket ticket = new(3600, 7, [1], new byte[64]);
+        OfferedPsks offered = new(
+            [new PskIdentity([1, 2, 3], 9), new PskIdentity(new byte[40], 0)],
+            [new byte[32], new byte[48]]
+        );
+        FuzzDecoder(
+            "ServerKeyExchangePsk",
+            [Encode(new ServerKeyExchangePsk(parameters).Encode)],
+            static b => _ = ServerKeyExchangePsk.Decode(b, ephemeral: true)
+        );
+        FuzzDecoder(
+            "ClientKeyExchangePsk",
+            [Encode(new ClientKeyExchangePsk([1, 2], new byte[32]).Encode)],
+            static b => _ = ClientKeyExchangePsk.Decode(b, ephemeral: true)
+        );
+        FuzzDecoder("NewSessionTicket 1.2", [Encode(ticket.Encode12)], static b =>
+            _ = NewSessionTicket.Decode12(b)
+        );
+        FuzzDecoder("NewSessionTicket 1.3", [Encode(ticket.Encode13)], static b =>
+            _ = NewSessionTicket.Decode13(b)
+        );
+        FuzzDecoder("pre_shared_key", [offered.ToArray()], static b =>
+            _ = OfferedPsks.From(new Extensions().Add(ExtensionType.PreSharedKey, b))
+        );
+
+        static byte[] Encode(Action<WireWriter> encode)
+        {
+            WireWriter writer = new();
+            encode(writer);
+            return writer.ToArray();
         }
     }
 
@@ -164,6 +192,22 @@ public sealed class ParserFuzzTests(TestContext testContext) : ConnectionTest(te
         }
 
         return messages;
+    }
+
+    private static void FuzzDecoder(string what, List<byte[]> seeds, Action<byte[]> decode)
+    {
+        decode(seeds[0]); // the seed itself decodes
+        Fuzz(what, seeds, input =>
+        {
+            try
+            {
+                decode(input);
+            }
+            catch (DtlsException)
+            {
+                // Refused as malformed: what a decoder is for.
+            }
+        });
     }
 
     [SuppressMessage(

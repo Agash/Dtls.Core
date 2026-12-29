@@ -100,6 +100,11 @@ internal sealed class ClientHandshake13 : Handshake13
             );
         }
 
+        if (_psk?.Session is { } session)
+        {
+            Context.Sessions.Resume(session);
+        }
+
         Context.PeerRandom = hello.Random;
         Context.Extensions.AcceptConnectionIds(hello.Extensions);
         Record(message);

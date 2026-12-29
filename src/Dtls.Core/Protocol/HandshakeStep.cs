@@ -15,6 +15,7 @@ internal enum HandshakeStep
     ClientCertificate,
     ClientKeyExchange,
     ClientCertificateVerify,
+    NewSessionTicket,
     Finished,
     Done,
 }

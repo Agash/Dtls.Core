@@ -2,7 +2,7 @@ using Dtls.Core.Wire;
 
 namespace Dtls.Core.Handshake;
 
-// A hello's extensions, by type. A type may appear once (RFC 5246 section 7.4.1.4).
+// A message's extensions, by type. A type may appear once (RFC 5246 section 7.4.1.4).
 internal sealed class Extensions
 {
     private readonly Dictionary<ushort, byte[]> _byType = [];
@@ -10,15 +10,13 @@ internal sealed class Extensions
 
     public IEnumerable<ushort> Types => _order;
 
-    // The extensions block is optional at the end of a hello (RFC 5246 section 7.4.1.2).
+    // A hello may end without extensions (RFC 5246 section 7.4.1.2).
+    public static Extensions DecodeHello(ref WireReader reader) =>
+        reader.IsEmpty ? new Extensions() : Decode(ref reader);
+
     public static Extensions Decode(ref WireReader reader)
     {
         Extensions extensions = new();
-        if (reader.IsEmpty)
-        {
-            return extensions;
-        }
-
         WireReader block = new(reader.ReadVector16());
         while (!block.IsEmpty)
         {
@@ -54,13 +52,16 @@ internal sealed class Extensions
         return this;
     }
 
+    public void EncodeHello(WireWriter writer)
+    {
+        if (_order.Count > 0)
+        {
+            Encode(writer);
+        }
+    }
+
     public void Encode(WireWriter writer)
     {
-        if (_order.Count == 0)
-        {
-            return;
-        }
-
         WireWriter.Vector all = writer.BeginVector16();
         foreach (ushort type in _order)
         {

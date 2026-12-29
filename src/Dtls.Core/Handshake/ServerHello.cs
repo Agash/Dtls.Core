@@ -29,7 +29,7 @@ internal sealed record ServerHello(
             throw DtlsException.IllegalParameter("the server chose a compression method");
         }
 
-        var extensions = Extensions.Decode(ref reader);
+        var extensions = Extensions.DecodeHello(ref reader);
         reader.ExpectEnd();
         return new ServerHello(random, sessionId.ToArray(), suite, extensions)
         {
@@ -44,6 +44,6 @@ internal sealed record ServerHello(
         writer.WriteVector8(SessionId);
         writer.WriteUInt16(CipherSuite);
         writer.WriteUInt8(0);
-        Extensions.Encode(writer);
+        Extensions.EncodeHello(writer);
     }
 }

@@ -44,7 +44,7 @@ internal sealed record ClientHello(
             throw DtlsException.IllegalParameter("the ClientHello does not offer null compression");
         }
 
-        var extensions = Extensions.Decode(ref reader);
+        var extensions = Extensions.DecodeHello(ref reader);
         reader.ExpectEnd();
         return new ClientHello(random, sessionId, cookie, suites.MoveToImmutable(), extensions)
         {
@@ -68,7 +68,7 @@ internal sealed record ClientHello(
 
         // Only the null compression method (RFC 5246 section 7.4.1.2).
         writer.WriteVector8([0]);
-        Extensions.Encode(writer);
+        Extensions.EncodeHello(writer);
     }
 
     private static byte[] Limited(ReadOnlySpan<byte> value, int maximum, string what) =>

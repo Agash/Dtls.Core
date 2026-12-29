@@ -35,6 +35,18 @@ internal sealed class Secrets12 : ConnectionSecrets
         CryptographicOperations.ZeroMemory(premasterSecret);
     }
 
+    // The secrets of a resumed session: its master secret with this handshake's randoms (RFC 5246 section 8.1).
+    public Secrets12(HandshakeContext context, Session session)
+    {
+        _suite = context.Negotiated.CipherSuite;
+        _clientRandom = context.ClientRandom;
+        _serverRandom = context.ServerRandom;
+        _masterSecret = [.. session.Secret];
+    }
+
+    // A copy, which goes into a session.
+    public byte[] MasterSecret => [.. _masterSecret];
+
     public RecordCipher RecordCipher(bool fromClient) =>
         KeySchedule.RecordCipher(_suite, _masterSecret, fromClient, _clientRandom, _serverRandom);
 

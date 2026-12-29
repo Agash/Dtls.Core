@@ -174,6 +174,57 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         await client.WaitForAsync("to-openssl", Token);
     }
 
+    // The second connection resumes the session of the first (RFC 5077).
+    [TestMethod]
+    [OSCondition(OperatingSystems.Linux | OperatingSystems.OSX)]
+    public async Task Connect_ToOpenSslServerAgain_ResumesTheSession()
+    {
+        using CertificatePair certificates = new();
+        using PemFiles pem = await PemFiles.WriteAsync(certificates.Server, Token);
+        int port = Loopback.FreePort();
+        using var server = PeerProcess.Start(
+            Log,
+            _openSsl,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"s_server -dtls1_2 -accept 127.0.0.1:{port} -cert {pem.Certificate} -key {pem.Key}"
+            )
+        );
+        await server.WaitForAsync("ACCEPT", Token);
+        DtlsSessionCache cache = new();
+        for (int i = 0; i < 3; i++)
+        {
+            using var transport = UdpDatagramTransport.Connect(Loopback.At(port));
+            DtlsClientConnectionOptions options = certificates.ClientOptions();
+            options.SrtpProtectionProfiles = [];
+            options.SessionCache = cache;
+            await using DtlsConnection connection = await ConnectAsync(transport, options);
+
+            Assert.AreEqual(i > 0, connection.IsResumed);
+            string text = string.Create(CultureInfo.InvariantCulture, $"from-dtls-{i}");
+            await SendTextAsync(connection, text + "\n");
+            await server.WaitForAsync(text, Token);
+        }
+    }
+
+    [TestMethod]
+    public async Task Accept_FromOpenSslClientAgain_ResumesTheSession()
+    {
+        using CertificatePair certificates = new();
+        using PemFiles pem = await PemFiles.WriteAsync(certificates.Client, Token);
+        using DtlsSessionTickets tickets = new();
+        string session = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            await AcceptAsync(certificates, tickets, pem, $"-sess_out {session}", resumed: false);
+            await AcceptAsync(certificates, tickets, pem, $"-sess_in {session}", resumed: true);
+        }
+        finally
+        {
+            File.Delete(session);
+        }
+    }
+
     // macOS ships LibreSSL as /usr/bin/openssl. It has no extended master secret, which Dtls.Core requires
     // by default: the default refuses it, and a server that allows the older derivation interoperates.
     [TestMethod]
@@ -255,6 +306,36 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         // RFC 9325 section 4.2.1: both sides prefer X25519.
         Assert.AreEqual(DtlsNamedGroup.X25519, connection.NegotiatedGroup);
         await AssertSameKeysAsync(connection, peer);
+    }
+
+    private async Task AcceptAsync(
+        CertificatePair certificates,
+        DtlsSessionTickets tickets,
+        PemFiles pem,
+        string session,
+        bool resumed
+    )
+    {
+        using ListeningTransport transport = new();
+        using var client = PeerProcess.Start(
+            Log,
+            _openSsl,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"s_client -dtls1_2 -connect 127.0.0.1:{transport.Port} -cert {pem.Certificate} -key {pem.Key} {session}"
+            )
+        );
+        DtlsServerConnectionOptions options = certificates.ServerOptions();
+        options.SrtpProtectionProfiles = [];
+        options.SessionTickets = tickets;
+        await using DtlsConnection connection = await AcceptAsync(transport, options);
+
+        Assert.AreEqual(resumed, connection.IsResumed);
+        Assert.IsNotNull(connection.RemoteCertificate);
+        Assert.AreEqual(certificates.Client.Thumbprint, connection.RemoteCertificate.Thumbprint);
+        await SendTextAsync(connection, "to-openssl\n");
+        await client.WaitForAsync("to-openssl", Token);
+        await client.WaitForAsync(resumed ? "Reused, TLSv1.2" : "New, TLSv1.2", Token);
     }
 
     private async Task AssertSameKeysAsync(DtlsConnection connection, PeerProcess peer) =>

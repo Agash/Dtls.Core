@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Dtls.Core.Crypto;
@@ -12,12 +13,19 @@ internal sealed class Negotiated : IDisposable
 
     public CipherSuiteInfo CipherSuite { get; set; }
 
-    // The group the key exchange ran on, once it has; default for one with nothing but a pre-shared key.
+    // The group the key exchange ran on, once it has; default without one, with
+    // nothing but a pre-shared key or a resumed DTLS 1.2 session.
     public DtlsNamedGroup Group { get; set; }
 
     public SrtpProtectionProfile? SrtpProfile { get; set; }
 
     public SslApplicationProtocol ApplicationProtocol { get; set; }
+
+    // The peer was authenticated in an earlier handshake, whose session this one resumed.
+    public bool IsResumed { get; set; }
+
+    // The peer's certificate and those above it, as they were sent.
+    public ImmutableArray<byte[]> RemoteChain { get; set; } = [];
 
     // The identity of the pre-shared key that authenticated both sides; null when certificates did.
     public ReadOnlyMemory<byte>? PreSharedKeyIdentity { get; set; }

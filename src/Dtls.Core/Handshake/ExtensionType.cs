@@ -8,6 +8,9 @@ internal static class ExtensionType
     public const ushort SignatureAlgorithms = 13;
     public const ushort UseSrtp = 14;
     public const ushort ExtendedMasterSecret = 23;
+
+    // RFC 5077.
+    public const ushort SessionTicket = 35;
     public const ushort PreSharedKey = 41;
     public const ushort SupportedVersions = 43;
     public const ushort Cookie = 44;

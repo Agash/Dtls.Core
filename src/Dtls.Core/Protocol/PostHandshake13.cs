@@ -32,7 +32,7 @@ internal sealed class PostHandshake13(HandshakeContext context, Secrets13 secret
                 context.ConnectionIds.ReceiveRequest(message.Body);
                 break;
             case HandshakeType.NewSessionTicket when context.Role == DtlsRole.Client:
-                // A client that does not resume ignores tickets (RFC 9846 section 4.7.1).
+                ReceiveTicket(message.Body);
                 break;
             default:
                 throw DtlsException.Unexpected($"{message.Type} after the handshake");
@@ -73,6 +73,21 @@ internal sealed class PostHandshake13(HandshakeContext context, Secrets13 secret
     }
 
     public void Dispose() => secrets.Dispose();
+
+    // A client that does not resume ignores tickets, and one of no lifetime is discarded (RFC 9846 section 4.7.1).
+    private void ReceiveTicket(byte[] body)
+    {
+        if (context.Settings.SessionCache is null)
+        {
+            return;
+        }
+
+        var ticket = NewSessionTicket.Decode13(body);
+        if (ticket.LifetimeSeconds > 0)
+        {
+            context.Sessions.Store(ticket, secrets.TicketSecret(ticket.Nonce));
+        }
+    }
 
     private void ReceiveKeyUpdate(byte[] body)
     {

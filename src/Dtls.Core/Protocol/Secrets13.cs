@@ -28,6 +28,7 @@ internal sealed class Secrets13(HandshakeContext context, ReadOnlySpan<byte> pre
     private byte[] _read = [];
     private byte[] _write = [];
     private byte[] _exporter = [];
+    private byte[] _resumption = [];
 
     // The handshake secrets from the transcript through the ServerHello; epoch 2 opens in both directions. The shared
     // secret is empty when a pre-shared key is used without a key exchange.
@@ -61,6 +62,21 @@ internal sealed class Secrets13(HandshakeContext context, ReadOnlySpan<byte> pre
         _write = _isClient ? client : server;
         context.Reader.Install(Epochs13.Application, Cipher(_read));
     }
+
+    // The secret of tickets, from the transcript through the client's Finished.
+    public void DeriveResumptionSecret(ReadOnlySpan<byte> transcriptHash) =>
+        _resumption = _schedule.DeriveSecret("res master", transcriptHash);
+
+    // The pre-shared key of the ticket with this nonce (RFC 9846 section 4.7.1).
+    public byte[] TicketSecret(ReadOnlySpan<byte> nonce) =>
+        KeySchedule13.ExpandLabel(
+            _suite.PrfHash,
+            Prefix,
+            _resumption,
+            "resumption",
+            nonce,
+            _resumption.Length
+        );
 
     public void InstallApplicationWriteKeys() =>
         context.Writer.Install(Epochs13.Application, Cipher(_write));
@@ -112,6 +128,7 @@ internal sealed class Secrets13(HandshakeContext context, ReadOnlySpan<byte> pre
         CryptographicOperations.ZeroMemory(_read);
         CryptographicOperations.ZeroMemory(_write);
         CryptographicOperations.ZeroMemory(_exporter);
+        CryptographicOperations.ZeroMemory(_resumption);
         _schedule.Dispose();
     }
 

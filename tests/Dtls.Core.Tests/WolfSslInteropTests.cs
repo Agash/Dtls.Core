@@ -9,7 +9,7 @@ namespace Dtls.Core.Tests;
 
 // Handshakes with wolfSSL's example client and server, which speak DTLS 1.3 (few implementations do)
 // as well as 1.2. DTLS_WOLFSSL_EXAMPLES names wolfSSL's examples directory, built with --enable-dtls13
-// --enable-srtp --enable-dtlscid --enable-aesccm --enable-psk; without it the tests are inconclusive. Each side authenticates the
+// --enable-srtp --enable-dtlscid --enable-aesccm --enable-psk --enable-session-ticket; without it the tests are inconclusive. Each side authenticates the
 // other: wolfSSL trusts the peer's self-signed certificate as its CA.
 [TestClass]
 [TestCategory("Interop")]
@@ -228,6 +228,80 @@ public sealed partial class WolfSslInteropTests(TestContext testContext) : Inter
             },
             connection => AssertPreSharedKey(connection, alone)
         );
+    }
+
+    // With -r the example server takes two connections, and the example client makes a second one, that resume the
+    // session.
+    [TestMethod]
+    [DataRow(Only13)]
+    [DataRow(Only12)]
+    public async Task Connect_ToWolfSslServerAgain_ResumesTheSession(string version)
+    {
+        using CertificatePair certificates = new();
+        using PemFiles own = await PemFiles.WriteAsync(certificates.Client, Token);
+        using PemFiles peer = await PemFiles.WriteAsync(certificates.Server, Token);
+        int port = Loopback.FreePort();
+        using PeerProcess server = Start(
+            "server",
+            string.Create(CultureInfo.InvariantCulture, $"-p {port} -v {version} -r"),
+            peer,
+            own
+        );
+        DtlsSessionCache cache = new();
+        for (int i = 0; i < 2; i++)
+        {
+            using var transport = UdpDatagramTransport.Connect(Loopback.At(port));
+            DtlsClientConnectionOptions options = certificates.ClientOptions();
+            options.SrtpProtectionProfiles = [SrtpProtectionProfile.Aes128CmHmacSha180];
+            options.SessionCache = cache;
+            await using DtlsConnection connection = await ConnectAsync(transport, options);
+
+            Assert.AreEqual(i > 0, connection.IsResumed);
+            await SendTextAsync(connection, ClientGreeting);
+            Assert.StartsWith(ServerGreeting, await ReceiveTextAsync(connection));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(Only13, true)]
+    [DataRow(Only13, false)]
+    [DataRow(Only12, true)]
+    public async Task Accept_FromWolfSslClientAgain_ResumesTheSession(
+        string version,
+        bool cookieExchange
+    )
+    {
+        using CertificatePair certificates = new();
+        using PemFiles own = await PemFiles.WriteAsync(certificates.Server, Token);
+        using PemFiles peer = await PemFiles.WriteAsync(certificates.Client, Token);
+        using DtlsSessionTickets tickets = new();
+        int port = Loopback.FreePort();
+
+        // Bound before the client starts, so that its first datagram finds a socket.
+        using ListeningTransport first = new(port);
+        using PeerProcess client = Start(
+            "client",
+            string.Create(CultureInfo.InvariantCulture, $"-h 127.0.0.1 -p {port} -v {version} -r"),
+            peer,
+            own
+        );
+        await AcceptOneAsync(first, resumed: false);
+        first.Dispose();
+        using ListeningTransport second = new(port);
+        await AcceptOneAsync(second, resumed: true);
+
+        async Task AcceptOneAsync(ListeningTransport listening, bool resumed)
+        {
+            DtlsServerConnectionOptions options = certificates.ServerOptions();
+            options.SrtpProtectionProfiles = [SrtpProtectionProfile.Aes128CmHmacSha180];
+            options.SessionTickets = tickets;
+            options.CookieExchange = cookieExchange;
+            await using DtlsConnection connection = await AcceptAsync(listening, options);
+
+            Assert.AreEqual(resumed, connection.IsResumed);
+            _ = await ReceiveTextAsync(connection);
+            await SendTextAsync(connection, ServerGreeting);
+        }
     }
 
     private static DtlsPreSharedKey PreSharedKey(string version, string cipher) =>

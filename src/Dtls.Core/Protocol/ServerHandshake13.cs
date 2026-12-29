@@ -15,6 +15,8 @@ internal sealed class ServerHandshake13(
     SelectedPsk? selected
 ) : Handshake13(context, suite, transcript, selected?.Psk)
 {
+    private bool _takesTicket;
+
     private bool RequestsCertificate => selected is null && Settings.ClientCertificateRequired;
 
     // Answers the ClientHello, which is in the transcript, with this server's flight. There is no group and no share
@@ -22,6 +24,12 @@ internal sealed class ServerHandshake13(
     public void Answer(ClientHello hello, DtlsNamedGroup group, byte[]? clientShare)
     {
         Context.Extensions.Select(hello.Extensions);
+        if (selected?.Psk.Session is { } session)
+        {
+            Context.Sessions.Resume(session);
+        }
+
+        _takesTicket = TakesTicket(hello.Extensions);
         Context.PeerRandom = hello.Random;
         SendServerFlight(hello, group, clientShare);
         Step = RequestsCertificate ? HandshakeStep.ClientCertificate : HandshakeStep.Finished;
@@ -43,12 +51,40 @@ internal sealed class ServerHandshake13(
                 ReceiveFinished(message);
                 Context.Flights.Answered();
                 Complete();
+                SendTicket();
                 break;
             default:
                 throw Unexpected(message);
         }
 
         return this;
+    }
+
+    // Whether the client can resume a session the way this server would (RFC 9846 section 4.3.9). One with an external
+    // pre-shared key has nothing to gain: its handshake is as short already.
+    private bool TakesTicket(Extensions extensions) =>
+        Settings.SessionTickets is not null
+        && selected is null or { Psk.Session: not null }
+        && extensions.TryGet(ExtensionType.PskKeyExchangeModes, out ReadOnlySpan<byte> modes)
+        && (
+            Messages13.OffersPskMode(modes, PskKeyExchangeMode.KeyExchange)
+            || (Settings.UsePskAlone && Messages13.OffersPskMode(modes, PskKeyExchangeMode.KeyOnly))
+        );
+
+    // One ticket for the next connection; its nonce is unique as the only one of this connection.
+    private void SendTicket()
+    {
+        if (
+            _takesTicket
+            && Context.Sessions.Issue(Secrets.TicketSecret([])) is var (ticket, lifetime)
+        )
+        {
+            uint ageAdd = BitConverter.ToUInt32(RandomNumberGenerator.GetBytes(sizeof(uint)));
+            Context.Flights.Queue(
+                HandshakeType.NewSessionTicket,
+                new NewSessionTicket(lifetime, ageAdd, [], ticket).Encode13
+            );
+        }
     }
 
     // ServerHello in epoch 0, the rest in epoch 2. Sent until the client's flight arrives.
@@ -82,7 +118,8 @@ internal sealed class ServerHandshake13(
             HandshakeType.ServerHello,
             new ServerHello(
                 Context.LocalRandom,
-                hello.SessionId,
+                // RFC 9147 section 5: the client's legacy_session_id is not echoed.
+                [],
                 (ushort)Negotiated.CipherSuite.Suite,
                 extensions
             ).Encode

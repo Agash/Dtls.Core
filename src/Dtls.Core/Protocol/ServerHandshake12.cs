@@ -16,7 +16,13 @@ internal sealed class ServerHandshake12 : Handshake12
     private bool _pointFormatsOffered;
     private List<SignatureScheme> _signatureSchemes = [];
     private KeyShare? _keyShare;
-    private RecordCipher? _write;
+
+    // Whose ticket the client sent, when the session is resumed.
+    private Session? _resumed;
+    private byte[] _sessionId = [];
+
+    // The ServerHello announced a ticket.
+    private bool _issuesTicket;
 
     public ServerHandshake12(HandshakeContext context)
         : base(context) => Step = HandshakeStep.ClientHello;
@@ -31,6 +37,13 @@ internal sealed class ServerHandshake12 : Handshake12
                 DtlsNamedGroup group = ReceiveClientHello(ClientHello.Decode(message.Body));
                 Transcript.Add(message);
                 Context.Flights.NextSequence = message.MessageSeq;
+                if (_resumed is { } session)
+                {
+                    SendResumptionFlight(session);
+                    Step = HandshakeStep.Finished;
+                    break;
+                }
+
                 SendServerHelloFlight(group);
                 Step = RequestsCertificate
                     ? HandshakeStep.ClientCertificate
@@ -54,8 +67,7 @@ internal sealed class ServerHandshake12 : Handshake12
                     ? ReceivePskKeyExchange(message.Body)
                     : AgreeOnSecret(ClientKeyExchange.Decode(message.Body).PublicKey);
                 Transcript.Add(message);
-                _write?.Dispose();
-                _write = DeriveKeys(premasterSecret);
+                DeriveKeys(premasterSecret);
                 Step = Negotiated.RemoteCertificate is not null
                     ? HandshakeStep.ClientCertificateVerify
                     : HandshakeStep.Finished;
@@ -80,7 +92,17 @@ internal sealed class ServerHandshake12 : Handshake12
                 break;
             case (HandshakeStep.Finished, HandshakeType.Finished):
                 ReceiveFinished(message);
-                SendFinishedFlight();
+                if (_resumed is not null)
+                {
+                    Context.Flights.Answered();
+                }
+                else
+                {
+                    Flight last = new();
+                    AddTicket(last);
+                    SendFinished(last, expectsAnswer: false);
+                }
+
                 Step = HandshakeStep.Done;
                 Result = Secrets;
                 break;
@@ -95,7 +117,6 @@ internal sealed class ServerHandshake12 : Handshake12
     {
         base.Dispose();
         _keyShare?.Dispose();
-        _write?.Dispose();
     }
 
     private byte[] AgreeOnSecret(byte[] publicKey)
@@ -156,8 +177,18 @@ internal sealed class ServerHandshake12 : Handshake12
         }
 
         Context.PeerRandom = hello.Random;
-        Negotiated.CipherSuite = suite;
         CheckSecurityExtensions(hello);
+        if (TakeSession(hello) is { } session)
+        {
+            suite = Settings.CipherSuites.First(s => s.Suite == session.Suite);
+        }
+
+        Negotiated.CipherSuite = suite;
+        _issuesTicket =
+            Settings.SessionTickets is not null
+            && ExtendedMasterSecret
+            && !UsesPsk
+            && extensions.Contains(ExtensionType.SessionTicket);
         if (extensions.TryGet(ExtensionType.SignatureAlgorithms, out ReadOnlySpan<byte> schemes))
         {
             _signatureSchemes = HelloExtensions.ReadSignatureAlgorithms(schemes);
@@ -165,6 +196,27 @@ internal sealed class ServerHandshake12 : Handshake12
 
         Context.Extensions.Select(extensions);
         return suite.Ephemeral ? group : default;
+    }
+
+    // The session of the client's ticket. One this server does not take leads to a full handshake (RFC 5077 section 3.2),
+    // as does one whose cipher suite is no longer on offer or that the client would resume without the extended master
+    // secret.
+    private Session? TakeSession(ClientHello hello)
+    {
+        if (
+            !ExtendedMasterSecret
+            || !hello.Extensions.TryGet(ExtensionType.SessionTicket, out ReadOnlySpan<byte> ticket)
+            || Context.Sessions.Open(ticket, DtlsProtocols.Dtls12) is not { } session
+            || !hello.CipherSuites.Contains((ushort)session.Suite)
+            || !Settings.CipherSuites.Any(s => s.Suite == session.Suite)
+        )
+        {
+            return null;
+        }
+
+        _resumed = session;
+        _sessionId = hello.SessionId;
+        return session;
     }
 
     private void CheckSecurityExtensions(ClientHello hello)
@@ -202,9 +254,7 @@ internal sealed class ServerHandshake12 : Handshake12
         }
     }
 
-    // Flight 4: ServerHello, Certificate, ServerKeyExchange, CertificateRequest when the client must authenticate, and
-    // ServerHelloDone. With a pre-shared key no certificate is sent or asked for (RFC 4279 section 2).
-    private void SendServerHelloFlight(DtlsNamedGroup group)
+    private HandshakeMessage Hello()
     {
         Extensions extensions = new();
         if (_secureRenegotiation)
@@ -225,22 +275,60 @@ internal sealed class ServerHandshake12 : Handshake12
             _ = extensions.Add(ExtensionType.ExtendedMasterSecret, []);
         }
 
+        if (_issuesTicket)
+        {
+            _ = extensions.Add(ExtensionType.SessionTicket, []);
+        }
+
         Context.Extensions.AnswerConnectionIds(extensions);
         Context.Extensions.Answer(extensions);
+        return Context.Flights.Message(
+            HandshakeType.ServerHello,
+            new ServerHello(
+                Context.LocalRandom,
+                _sessionId,
+                (ushort)Negotiated.CipherSuite.Suite,
+                extensions
+            ).Encode
+        );
+    }
 
-        Flight flight = new();
+    // The ticket the ServerHello announced; an empty one when there can be none after all (RFC 5077 section 3.3).
+    private void AddTicket(Flight flight)
+    {
+        if (!_issuesTicket)
+        {
+            return;
+        }
+
+        // ! The secrets are derived before a ticket is due.
+        (byte[] ticket, uint lifetime) = Context.Sessions.Issue(Secrets!.MasterSecret) ?? ([], 0);
         Add(
             flight,
             Context.Flights.Message(
-                HandshakeType.ServerHello,
-                new ServerHello(
-                    Context.LocalRandom,
-                    [],
-                    (ushort)Negotiated.CipherSuite.Suite,
-                    extensions
-                ).Encode
+                HandshakeType.NewSessionTicket,
+                new NewSessionTicket(lifetime, 0, [], ticket).Encode12
             )
         );
+    }
+
+    // The server's only flight when a session is resumed: ServerHello, a new ticket and its Finished (RFC 5077 section
+    // 3.1).
+    private void SendResumptionFlight(Session session)
+    {
+        Resume(session);
+        Flight flight = new();
+        Add(flight, Hello());
+        AddTicket(flight);
+        SendFinished(flight, expectsAnswer: true);
+    }
+
+    // Flight 4: ServerHello, Certificate, ServerKeyExchange, CertificateRequest when the client must authenticate, and
+    // ServerHelloDone. With a pre-shared key no certificate is sent or asked for (RFC 4279 section 2).
+    private void SendServerHelloFlight(DtlsNamedGroup group)
+    {
+        Flight flight = new();
+        Add(flight, Hello());
         if (!UsesPsk)
         {
             // ! A suite authenticated by certificate is chosen only with one.
@@ -300,18 +388,5 @@ internal sealed class ServerHandshake12 : Handshake12
             HandshakeType.ServerKeyExchange,
             new ServerKeyExchange(parameters, scheme, signature).Encode
         );
-    }
-
-    // Flight 6: ChangeCipherSpec and the server's Finished, the last of the handshake. It is sent again only when the
-    // client's whole flight 5 arrives again.
-    private void SendFinishedFlight()
-    {
-        // ! The client's key exchange, which makes the keys, came before.
-        Context.Writer.Install(_write!);
-        _write = null;
-        Flight flight = new();
-        flight.AddChangeCipherSpec(0);
-        flight.AddMessage(1, Finished());
-        Context.SendFlight(flight, expectsAnswer: false);
     }
 }
