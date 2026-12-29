@@ -8,13 +8,12 @@ namespace Dtls.Core.Wire;
 internal ref struct WireReader(ReadOnlySpan<byte> data)
 {
     private readonly ReadOnlySpan<byte> _data = data;
-    private int _position;
 
-    public readonly int Remaining => _data.Length - _position;
+    public readonly int Remaining => _data.Length - Position;
 
-    public readonly bool IsEmpty => _position == _data.Length;
+    public readonly bool IsEmpty => Position == _data.Length;
 
-    public readonly int Position => _position;
+    public int Position { get; private set; }
 
     public byte ReadUInt8() => Take(1)[0];
 
@@ -64,8 +63,8 @@ internal ref struct WireReader(ReadOnlySpan<byte> data)
             throw DtlsException.Decode("a field runs past the end of its message");
         }
 
-        ReadOnlySpan<byte> taken = _data.Slice(_position, count);
-        _position += count;
+        ReadOnlySpan<byte> taken = _data.Slice(Position, count);
+        Position += count;
         return taken;
     }
 }

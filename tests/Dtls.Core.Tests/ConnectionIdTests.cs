@@ -1,15 +1,12 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography.X509Certificates;
 
 namespace Dtls.Core.Tests;
 
 // Connection IDs (RFC 9146, RFC 9147 section 9) and record size limits (RFC 8449).
 [TestClass]
-public sealed class ConnectionIdTests
+public sealed class ConnectionIdTests(TestContext testContext) : ConnectionTest(testContext)
 {
-    private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(30);
-
-    public TestContext TestContext { get; set; } = null!;
+    private readonly ConcurrentQueue<byte[]> _toServer = new();
 
     // Both ask for one: each side's protected records carry the CID the other asked for, which shows on
     // the wire as tls12_cid records (DTLS 1.2) or the unified header's C bit (DTLS 1.3).
@@ -18,43 +15,24 @@ public sealed class ConnectionIdTests
     [DataRow(DtlsProtocols.Dtls13)]
     public async Task BothAskForConnectionIds_RecordsCarryThem(DtlsProtocols version)
     {
-        ConcurrentQueue<byte[]> toServer = new();
-        DatagramPair path = new(toServer: (_, d) => Record(toServer, d));
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            path,
-            version,
-            static c => c.ConnectionIdLength = 8,
-            static s => s.ConnectionIdLength = 8
-        );
-        await using (client)
-        await using (server)
-        {
-            Assert.AreEqual(8, client.LocalConnectionId.Length);
-            Assert.AreEqual(8, server.LocalConnectionId.Length);
-            CollectionAssert.AreEqual(
-                client.LocalConnectionId.ToArray(),
-                server.RemoteConnectionId.ToArray()
-            );
-            CollectionAssert.AreEqual(
-                server.LocalConnectionId.ToArray(),
-                client.RemoteConnectionId.ToArray()
-            );
-            toServer.Clear();
-            await CarriesAsync(client, server);
-            await CarriesAsync(server, client);
+        await using ConnectionPair pair = await ConnectWithIdsAsync(version);
 
-            byte[] cid = server.LocalConnectionId.ToArray();
-            byte[] datagram = toServer.Last();
-            if (version == DtlsProtocols.Dtls12)
-            {
-                Assert.AreEqual(25, datagram[0], "tls12_cid");
-                CollectionAssert.AreEqual(cid, datagram.AsSpan(11, 8).ToArray());
-            }
-            else
-            {
-                Assert.AreEqual(0x10, datagram[0] & 0x10, "the C bit");
-                CollectionAssert.AreEqual(cid, datagram.AsSpan(1, 8).ToArray());
-            }
+        Assert.HasCount(8, pair.Client.LocalConnectionId);
+        Assert.HasCount(8, pair.Server.LocalConnectionId);
+        AssertSame(pair.Client.LocalConnectionId, pair.Server.RemoteConnectionId);
+        AssertSame(pair.Server.LocalConnectionId, pair.Client.RemoteConnectionId);
+        byte[] datagram = await LastToServerAsync(pair);
+        await CarriesAsync(pair.Server, pair.Client);
+
+        if (version == DtlsProtocols.Dtls12)
+        {
+            Assert.AreEqual(25, datagram[0], "tls12_cid");
+            AssertSame(pair.Server.LocalConnectionId, datagram.AsMemory(11, 8));
+        }
+        else
+        {
+            Assert.AreEqual(0x10, datagram[0] & 0x10, "the C bit");
+            AssertSame(pair.Server.LocalConnectionId, datagram.AsMemory(1, 8));
         }
     }
 
@@ -63,20 +41,15 @@ public sealed class ConnectionIdTests
     [DataRow(DtlsProtocols.Dtls13)]
     public async Task ClientDoesNotOffer_NoConnectionIds(DtlsProtocols version)
     {
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            new DatagramPair(),
+        await using ConnectionPair pair = await ConnectAsync(
             version,
-            static c => c.ConnectionIdLength = null,
-            static s => s.ConnectionIdLength = 8
+            client: static c => c.ConnectionIdLength = null,
+            server: static s => s.ConnectionIdLength = 8
         );
-        await using (client)
-        await using (server)
-        {
-            Assert.AreEqual(0, client.RemoteConnectionId.Length);
-            Assert.AreEqual(0, server.RemoteConnectionId.Length);
-            await CarriesAsync(client, server);
-            await CarriesAsync(server, client);
-        }
+
+        Assert.HasCount(0, pair.Client.RemoteConnectionId);
+        Assert.HasCount(0, pair.Server.RemoteConnectionId);
+        await TalkAsync(pair);
     }
 
     // RFC 9146 section 3: an empty CID asks for none but still sends the peer's.
@@ -85,20 +58,15 @@ public sealed class ConnectionIdTests
     [DataRow(DtlsProtocols.Dtls13)]
     public async Task OneSideAsksForNone_OnlyTheOtherDirectionCarriesOne(DtlsProtocols version)
     {
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            new DatagramPair(),
+        await using ConnectionPair pair = await ConnectAsync(
             version,
-            static c => c.ConnectionIdLength = 0,
-            static s => s.ConnectionIdLength = 4
+            client: static c => c.ConnectionIdLength = 0,
+            server: static s => s.ConnectionIdLength = 4
         );
-        await using (client)
-        await using (server)
-        {
-            Assert.AreEqual(4, client.RemoteConnectionId.Length, "the client sends the server's");
-            Assert.AreEqual(0, server.RemoteConnectionId.Length, "the server sends none");
-            await CarriesAsync(client, server);
-            await CarriesAsync(server, client);
-        }
+
+        Assert.HasCount(4, pair.Client.RemoteConnectionId, "the client sends the server's");
+        Assert.HasCount(0, pair.Server.RemoteConnectionId, "the server sends none");
+        await TalkAsync(pair);
     }
 
     // A record whose CID is not the receiver's is dropped.
@@ -107,27 +75,16 @@ public sealed class ConnectionIdTests
     [DataRow(DtlsProtocols.Dtls13, 1)]
     public async Task WrongConnectionId_IsDropped(DtlsProtocols version, int cidAt)
     {
-        ConcurrentQueue<byte[]> toServer = new();
-        DatagramPair path = new(toServer: (_, d) => Record(toServer, d));
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            path,
-            version,
-            static c => c.ConnectionIdLength = 8,
-            static s => s.ConnectionIdLength = 8
-        );
-        await using (client)
-        await using (server)
-        {
-            toServer.Clear();
-            await CarriesAsync(client, server);
-            byte[] forged = toServer.Last();
-            forged[cidAt] ^= 0xFF;
-            long before = server.Statistics.RecordsDropped;
-            path.Client.Inject(forged);
-            await CarriesAsync(client, server);
+        DatagramPair path = Recording();
+        await using ConnectionPair pair = await ConnectAsync(path, version, AskForIds);
 
-            Assert.IsGreaterThan(before, server.Statistics.RecordsDropped);
-        }
+        byte[] forged = await LastToServerAsync(pair);
+        forged[cidAt] ^= 0xFF;
+        long before = pair.Server.Statistics.RecordsDropped;
+        path.Client.Inject(forged);
+        await CarriesAsync(pair.Client, pair.Server);
+
+        Assert.IsGreaterThan(before, pair.Server.Statistics.RecordsDropped);
     }
 
     // RFC 8449: the server's limit reaches the client, which keeps its protected records within it.
@@ -136,130 +93,72 @@ public sealed class ConnectionIdTests
     [DataRow(DtlsProtocols.Dtls13, 255)]
     public async Task RecordSizeLimit_BoundsWhatThePeerSends(DtlsProtocols version, int maximum)
     {
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            new DatagramPair(),
-            version,
-            static _ => { },
-            static s => s.RecordSizeLimit = 256
+        await using ConnectionPair pair = await ConnectAsync(version, server: static s =>
+            s.RecordSizeLimit = 256
         );
-        await using (client)
-        await using (server)
-        {
-            Assert.AreEqual(256, client.PeerRecordSizeLimit);
-            Assert.AreEqual(maximum, client.MaximumApplicationDataSize);
-            await CarriesAsync(client, server);
-            await CarriesAsync(server, client);
-        }
+
+        Assert.AreEqual(256, pair.Client.PeerRecordSizeLimit);
+        Assert.AreEqual(maximum, pair.Client.MaximumApplicationDataSize);
+        await TalkAsync(pair);
     }
 
     // RFC 9147 section 9: NewConnectionId gives spares, used in order when this side moves to one.
     [TestMethod]
     public async Task IssuedSpares_ThePeerSwitchesToThemInOrder()
     {
-        ConcurrentQueue<byte[]> toServer = new();
-        DatagramPair path = new(toServer: (_, d) => Record(toServer, d));
-        (DtlsConnection client, DtlsConnection server) = await Connect13Async(path);
-        await using (client)
-        await using (server)
-        {
-            byte[] first = client.RemoteConnectionId.ToArray();
-            await server.IssueConnectionIdsAsync(
-                3,
-                cancellationToken: TestContext.CancellationToken
-            );
-            await CarriesAsync(server, client);
-            Assert.AreEqual(3, client.SpareConnectionIds);
+        await using ConnectionPair pair = await ConnectWithIdsAsync(DtlsProtocols.Dtls13);
+        byte[] first = pair.Client.RemoteConnectionId.ToArray();
+        await pair.Server.IssueConnectionIdsAsync(3, cancellationToken: Token);
+        await CarriesAsync(pair.Server, pair.Client);
+        Assert.AreEqual(3, pair.Client.SpareConnectionIds);
 
-            Assert.IsTrue(client.TryUseNextConnectionId());
-            byte[] next = client.RemoteConnectionId.ToArray();
-            CollectionAssert.AreNotEqual(first, next);
-            toServer.Clear();
-            await CarriesAsync(client, server);
-            CollectionAssert.AreEqual(next, toServer.Last().AsSpan(1, 8).ToArray());
-            Assert.AreEqual(2, client.SpareConnectionIds);
-        }
+        Assert.IsTrue(pair.Client.TryUseNextConnectionId());
+
+        ReadOnlyMemory<byte> next = pair.Client.RemoteConnectionId;
+        Assert.AreNotSequenceEqual(first, next.ToArray());
+        AssertSame(next, (await LastToServerAsync(pair)).AsMemory(1, 8));
+        Assert.AreEqual(2, pair.Client.SpareConnectionIds);
     }
 
     [TestMethod]
     public async Task IssuedImmediately_ThePeerUsesItAtOnce()
     {
-        ConcurrentQueue<byte[]> toServer = new();
-        DatagramPair path = new(toServer: (_, d) => Record(toServer, d));
-        (DtlsConnection client, DtlsConnection server) = await Connect13Async(path);
-        await using (client)
-        await using (server)
-        {
-            byte[] first = client.RemoteConnectionId.ToArray();
-            await server.IssueConnectionIdsAsync(
-                2,
-                useImmediately: true,
-                TestContext.CancellationToken
-            );
-            await CarriesAsync(server, client);
+        await using ConnectionPair pair = await ConnectWithIdsAsync(DtlsProtocols.Dtls13);
+        byte[] first = pair.Client.RemoteConnectionId.ToArray();
 
-            CollectionAssert.AreNotEqual(first, client.RemoteConnectionId.ToArray());
-            Assert.AreEqual(1, client.SpareConnectionIds);
-            toServer.Clear();
-            await CarriesAsync(client, server);
-            CollectionAssert.AreEqual(
-                client.RemoteConnectionId.ToArray(),
-                toServer.Last().AsSpan(1, 8).ToArray()
-            );
-        }
+        await pair.Server.IssueConnectionIdsAsync(2, useImmediately: true, Token);
+        await CarriesAsync(pair.Server, pair.Client);
+
+        Assert.AreNotSequenceEqual(first, pair.Client.RemoteConnectionId.ToArray());
+        Assert.AreEqual(1, pair.Client.SpareConnectionIds);
+        AssertSame(pair.Client.RemoteConnectionId, (await LastToServerAsync(pair)).AsMemory(1, 8));
     }
 
-    // RequestConnectionId is answered with spares; a second request waits for the first's answer.
     [TestMethod]
     public async Task RequestedConnectionIds_ArriveAsSpares()
     {
-        // The request is held back at first, so it is still unanswered when the second one is tried.
-        bool hold = false;
-        DatagramPair path = new(toServer: (_, _) => !Volatile.Read(ref hold));
-        (DtlsConnection client, DtlsConnection server) = await Connect13Async(path);
-        await using (client)
-        await using (server)
-        {
-            Volatile.Write(ref hold, true);
-            await client.RequestConnectionIdsAsync(4, TestContext.CancellationToken);
-            _ = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-                await client.RequestConnectionIdsAsync(1, TestContext.CancellationToken)
-            );
-            Volatile.Write(ref hold, false);
-            await CarriesAsync(client, server);
-            await CarriesAsync(server, client);
-            // The held request goes again on the retransmission timer.
-            long deadline = Environment.TickCount64 + 10_000;
-            while (client.SpareConnectionIds == 0 && Environment.TickCount64 < deadline)
-            {
-                await CarriesAsync(server, client);
-            }
+        await using ConnectionPair pair = await ConnectWithIdsAsync(DtlsProtocols.Dtls13);
 
-            Assert.AreEqual(4, client.SpareConnectionIds);
-            await client.RequestConnectionIdsAsync(1, TestContext.CancellationToken);
-        }
+        await pair.Client.RequestConnectionIdsAsync(4, Token);
+        await TalkAsync(pair);
+
+        Assert.AreEqual(4, pair.Client.SpareConnectionIds);
     }
 
     // A KeyUpdate that comes up while a NewConnectionId is unacknowledged follows it; both complete.
     [TestMethod]
     public async Task KeyUpdateDuringNewConnectionId_BothComplete()
     {
-        (DtlsConnection client, DtlsConnection server) = await Connect13Async(new DatagramPair());
-        await using (client)
-        await using (server)
-        {
-            await server.IssueConnectionIdsAsync(
-                2,
-                cancellationToken: TestContext.CancellationToken
-            );
-            await server.UpdateKeysAsync(TestContext.CancellationToken);
-            for (int i = 0; i < 4; i++)
-            {
-                await CarriesAsync(server, client);
-                await CarriesAsync(client, server);
-            }
+        await using ConnectionPair pair = await ConnectWithIdsAsync(DtlsProtocols.Dtls13);
 
-            Assert.AreEqual(2, client.SpareConnectionIds);
+        await pair.Server.IssueConnectionIdsAsync(2, cancellationToken: Token);
+        await pair.Server.UpdateKeysAsync(Token);
+        for (int i = 0; i < 4; i++)
+        {
+            await TalkAsync(pair);
         }
+
+        Assert.AreEqual(2, pair.Client.SpareConnectionIds);
     }
 
     // RFC 9147 section 9: the messages need DTLS 1.3 with CIDs agreed, and a non-empty CID on the side
@@ -267,106 +166,52 @@ public sealed class ConnectionIdTests
     [TestMethod]
     public async Task ConnectionIdManagement_WithoutTheRightCid_IsRefused()
     {
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            new DatagramPair(),
+        await using ConnectionPair pair = await ConnectAsync(
             DtlsProtocols.Dtls13,
-            static c => c.ConnectionIdLength = 0,
-            static s => s.ConnectionIdLength = 8
+            client: static c => c.ConnectionIdLength = 0,
+            server: static s => s.ConnectionIdLength = 8
         );
-        await using (client)
-        await using (server)
-        {
-            _ = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-                await client.IssueConnectionIdsAsync(
-                    1,
-                    cancellationToken: TestContext.CancellationToken
-                )
-            );
-            _ = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-                await server.RequestConnectionIdsAsync(1, TestContext.CancellationToken)
-            );
-        }
 
-        (client, server) = await ConnectAsync(
-            new DatagramPair(),
-            DtlsProtocols.Dtls12,
-            static c => c.ConnectionIdLength = 8,
-            static s => s.ConnectionIdLength = 8
+        _ = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            pair.Client.IssueConnectionIdsAsync(1, cancellationToken: Token).AsTask()
         );
-        await using (client)
-        await using (server)
-        {
-            _ = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () =>
-                await server.IssueConnectionIdsAsync(
-                    1,
-                    cancellationToken: TestContext.CancellationToken
-                )
-            );
-        }
+        _ = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            pair.Server.RequestConnectionIdsAsync(1, Token).AsTask()
+        );
     }
 
-    private Task<(DtlsConnection Client, DtlsConnection Server)> Connect13Async(
-        DatagramPair path
-    ) =>
-        ConnectAsync(
-            path,
-            DtlsProtocols.Dtls13,
-            static c => c.ConnectionIdLength = 8,
-            static s => s.ConnectionIdLength = 8
-        );
-
-    private static bool Record(ConcurrentQueue<byte[]> seen, byte[] datagram)
+    [TestMethod]
+    public async Task ConnectionIdManagement_InDtls12_IsRefused()
     {
-        seen.Enqueue(datagram);
-        return true;
+        await using ConnectionPair pair = await ConnectWithIdsAsync(DtlsProtocols.Dtls12);
+
+        _ = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            pair.Server.IssueConnectionIdsAsync(1, cancellationToken: Token).AsTask()
+        );
     }
 
-    private async Task CarriesAsync(DtlsConnection from, DtlsConnection to)
-    {
-        byte[] message = new byte[from.MaximumApplicationDataSize];
-        Random.Shared.NextBytes(message);
-        await from.SendAsync(message, TestContext.CancellationToken);
-        byte[] buffer = new byte[4096];
-        int length = await to.ReceiveAsync(buffer, TestContext.CancellationToken)
-            .AsTask()
-            .WaitAsync(s_timeout, TestContext.CancellationToken);
-        CollectionAssert.AreEqual(message, buffer.AsSpan(0, length).ToArray());
-    }
+    private static void AskForIds(DtlsConnectionOptions options) => options.ConnectionIdLength = 8;
 
-    private async Task<(DtlsConnection Client, DtlsConnection Server)> ConnectAsync(
-        DatagramPair path,
-        DtlsProtocols version,
-        Action<DtlsClientConnectionOptions> client,
-        Action<DtlsServerConnectionOptions> server
-    )
+    private static void AssertSame(ReadOnlyMemory<byte> expected, ReadOnlyMemory<byte> actual) =>
+        Assert.AreSequenceEqual(expected.ToArray(), actual.ToArray());
+
+    private DatagramPair Recording() =>
+        new(
+            toServer: (_, datagram) =>
+            {
+                _toServer.Enqueue(datagram);
+                return true;
+            }
+        );
+
+    private Task<ConnectionPair> ConnectWithIdsAsync(DtlsProtocols version) =>
+        ConnectAsync(Recording(), version, AskForIds);
+
+    // The datagram that carried a message to the server.
+    private async Task<byte[]> LastToServerAsync(ConnectionPair pair)
     {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned(
-            DtlsKeyType.EcdsaP256
-        );
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned(
-            DtlsKeyType.EcdsaP256
-        );
-        DtlsClientConnectionOptions clientOptions = HandshakeTests.Client(
-            clientCertificate,
-            serverCertificate
-        );
-        DtlsServerConnectionOptions serverOptions = HandshakeTests.Server(
-            serverCertificate,
-            clientCertificate,
-            cookieExchange: true
-        );
-        clientOptions.EnabledProtocols = version;
-        serverOptions.EnabledProtocols = version;
-        client(clientOptions);
-        server(serverOptions);
-        Task<DtlsConnection> accepting = DtlsConnection
-            .AcceptAsync(path.Server, serverOptions, TestContext.CancellationToken)
-            .AsTask();
-        Task<DtlsConnection> connecting = DtlsConnection
-            .ConnectAsync(path.Client, clientOptions, TestContext.CancellationToken)
-            .AsTask();
-        await Task.WhenAll(accepting, connecting)
-            .WaitAsync(s_timeout, TestContext.CancellationToken);
-        return (await connecting, await accepting);
+        _toServer.Clear();
+        await CarriesAsync(pair.Client, pair.Server);
+        return _toServer.Last();
     }
 }

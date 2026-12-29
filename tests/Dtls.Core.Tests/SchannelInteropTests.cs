@@ -10,30 +10,8 @@ namespace Dtls.Core.Tests;
 [OSCondition(OperatingSystems.Windows)]
 [SupportedOSPlatform("windows")]
 [TestCategory("Interop")]
-public sealed class SchannelInteropTests
+public sealed class SchannelInteropTests(TestContext testContext) : InteropTest(testContext)
 {
-    private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(30);
-    private static readonly ushort[] s_profiles =
-    [
-        (ushort)SrtpProtectionProfile.AeadAes128Gcm,
-        (ushort)SrtpProtectionProfile.Aes128CmHmacSha180,
-    ];
-
-    private readonly List<string> _trace = [];
-    private readonly TestLog _log = new();
-
-    public TestContext TestContext { get; set; } = null!;
-
-    [TestCleanup]
-    public void PrintTrace()
-    {
-        if (TestContext.CurrentTestOutcome != UnitTestOutcome.Passed)
-        {
-            TestContext.WriteLine("Schannel: " + string.Join(" | ", _trace));
-            TestContext.WriteLine("Dtls.Core:\n" + _log);
-        }
-    }
-
     [TestMethod]
     [DataRow(DtlsKeyType.EcdsaP256, true)]
     [DataRow(DtlsKeyType.EcdsaP384, false)]
@@ -43,34 +21,23 @@ public sealed class SchannelInteropTests
         bool smallDatagrams
     )
     {
-        using X509Certificate2 own = DtlsCertificates.CreateSelfSigned(keyType);
-        using X509Certificate2 peer = Persisted(DtlsCertificates.CreateSelfSigned(keyType));
+        using CertificatePair certificates = new(keyType);
+        using X509Certificate2 persisted = Persist(certificates.Server);
         DatagramPair path = new();
-        DtlsClientConnectionOptions options = HandshakeTests.Client(own, peer);
+        DtlsClientConnectionOptions options = certificates.ClientOptions();
         options.MaximumDatagramSize = smallDatagrams ? 300 : 1200;
-        options.LoggerFactory = _log;
 
-        Task<SchannelPeer> accepting = Task.Run(
-            () =>
-                SchannelPeer.AcceptAsync(
-                    path.Server,
-                    peer,
-                    s_profiles,
-                    _trace,
-                    TestContext.CancellationToken
-                ),
-            TestContext.CancellationToken
+        Task<DtlsConnection> connecting = ConnectAsync(path.Client, options);
+        using SchannelPeer schannel = await SchannelPeer.HandshakeAsync(
+            path.Server,
+            persisted,
+            server: true,
+            Log,
+            Token
         );
-        await using DtlsConnection connection = await DtlsConnection
-            .ConnectAsync(path.Client, options, TestContext.CancellationToken)
-            .AsTask()
-            .WaitAsync(s_timeout, TestContext.CancellationToken);
-        using SchannelPeer schannel = await accepting.WaitAsync(
-            s_timeout,
-            TestContext.CancellationToken
-        );
+        await using DtlsConnection connection = await connecting;
 
-        await AssertAgreesAsync(connection, schannel, own);
+        await AssertAgreesAsync(connection, schannel, certificates.Client);
     }
 
     [TestMethod]
@@ -82,46 +49,36 @@ public sealed class SchannelInteropTests
         bool cookieExchange
     )
     {
-        using X509Certificate2 own = DtlsCertificates.CreateSelfSigned(keyType);
-        using X509Certificate2 peer = Persisted(DtlsCertificates.CreateSelfSigned(keyType));
+        using CertificatePair certificates = new(keyType);
+        using X509Certificate2 persisted = Persist(certificates.Client);
         DatagramPair path = new();
+        DtlsServerConnectionOptions options = certificates.ServerOptions();
+        options.CookieExchange = cookieExchange;
 
-        Task<DtlsConnection> accepting = DtlsConnection
-            .AcceptAsync(
-                path.Server,
-                WithLog(HandshakeTests.Server(own, peer, cookieExchange)),
-                TestContext.CancellationToken
-            )
-            .AsTask();
-        using SchannelPeer schannel = await Task.Run(
-                () =>
-                    SchannelPeer.ConnectAsync(
-                        path.Client,
-                        peer,
-                        s_profiles,
-                        _trace,
-                        TestContext.CancellationToken
-                    ),
-                TestContext.CancellationToken
-            )
-            .WaitAsync(s_timeout, TestContext.CancellationToken);
-        await using DtlsConnection connection = await accepting.WaitAsync(
-            s_timeout,
-            TestContext.CancellationToken
+        Task<DtlsConnection> accepting = AcceptAsync(path.Server, options);
+        using SchannelPeer schannel = await SchannelPeer.HandshakeAsync(
+            path.Client,
+            persisted,
+            server: false,
+            Log,
+            Token
         );
+        await using DtlsConnection connection = await accepting;
 
         // This side chooses among the groups Schannel offers, X25519 first where it is one of them (RFC
         // 9325 section 4.2.1); whether Schannel's DTLS client offers it depends on the Windows build, so
         // the preference itself is checked where both sides are Dtls.Core.
         Assert.IsTrue(KeyShare.IsSupported(connection.NegotiatedGroup));
-        await AssertAgreesAsync(connection, schannel, own);
+        await AssertAgreesAsync(connection, schannel, certificates.Server);
     }
 
-    private DtlsServerConnectionOptions WithLog(DtlsServerConnectionOptions options)
-    {
-        options.LoggerFactory = _log;
-        return options;
-    }
+    // Schannel signs in LSA, which cannot use an ephemeral key: the certificate is re-imported with a
+    // key container that lives until the certificate is disposed.
+    private static X509Certificate2 Persist(X509Certificate2 certificate) =>
+        X509CertificateLoader.LoadPkcs12(
+            certificate.Export(X509ContentType.Pkcs12),
+            password: null
+        );
 
     private async Task AssertAgreesAsync(
         DtlsConnection connection,
@@ -130,41 +87,19 @@ public sealed class SchannelInteropTests
     )
     {
         Assert.AreEqual((int)connection.NegotiatedCipherSuite, schannel.CipherSuite);
-        Assert.AreEqual((ushort)connection.SrtpKeyingMaterial!.Profile, schannel.SrtpProfile);
-        byte[] ours = new byte[SchannelPeer.KeyingMaterialLength];
-        connection.ExportKeyingMaterial(SchannelPeer.ExporterLabel, ours);
-        CollectionAssert.AreEqual(ours, schannel.KeyingMaterial);
-        CollectionAssert.AreEqual(own.RawData, schannel.RemoteCertificate);
+        Assert.IsNotNull(connection.SrtpKeyingMaterial);
+        Assert.AreEqual(schannel.SrtpProfile, connection.SrtpKeyingMaterial.Profile);
+        Assert.AreSequenceEqual(
+            Export(connection, SchannelPeer.KeyingMaterialLength),
+            schannel.KeyingMaterial
+        );
+        Assert.AreSequenceEqual(own.RawData, schannel.RemoteCertificate);
 
         byte[] toSchannel = [.. "to-schannel"u8];
-        await connection.SendAsync(toSchannel, TestContext.CancellationToken);
-        CollectionAssert.AreEqual(
-            toSchannel,
-            await schannel
-                .ReceiveAsync(TestContext.CancellationToken)
-                .WaitAsync(s_timeout, TestContext.CancellationToken)
-        );
+        await connection.SendAsync(toSchannel, Token);
+        Assert.AreSequenceEqual(toSchannel, await schannel.ReceiveAsync(Token));
 
-        byte[] fromSchannel = [.. "from-schannel"u8];
-        await schannel.SendAsync(fromSchannel, TestContext.CancellationToken);
-        byte[] buffer = new byte[2048];
-        int length = await connection
-            .ReceiveAsync(buffer, TestContext.CancellationToken)
-            .AsTask()
-            .WaitAsync(s_timeout, TestContext.CancellationToken);
-        CollectionAssert.AreEqual(fromSchannel, buffer[..length]);
-    }
-
-    // Schannel signs in LSA, which cannot use an ephemeral key: the certificate is re-imported with a
-    // key container that lives until the certificate is disposed.
-    private static X509Certificate2 Persisted(X509Certificate2 certificate)
-    {
-        using (certificate)
-        {
-            return X509CertificateLoader.LoadPkcs12(
-                certificate.Export(X509ContentType.Pkcs12),
-                null
-            );
-        }
+        await schannel.SendAsync([.. "from-schannel"u8], Token);
+        Assert.AreEqual("from-schannel", await ReceiveTextAsync(connection));
     }
 }

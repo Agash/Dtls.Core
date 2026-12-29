@@ -2,7 +2,7 @@ using Dtls.Core.Crypto;
 
 namespace Dtls.Core.Tests;
 
-// RFC 8446 section 7.4.2 and RFC 8422 section 5.11: X25519 shares are 32 raw bytes, and a share whose
+// RFC 9846 section 7.4.2 and RFC 8422 section 5.11: X25519 shares are 32 raw bytes, and a share whose
 // shared secret is all zeros (a low-order point) ends the handshake.
 [TestClass]
 public sealed class KeyShareTests
@@ -17,11 +17,11 @@ public sealed class KeyShareTests
     [TestMethod]
     public void X25519_TwoShares_AgreeOnTheSecret()
     {
-        using KeyShare a = KeyShare.Create(DtlsNamedGroup.X25519);
-        using KeyShare b = KeyShare.Create(DtlsNamedGroup.X25519);
+        using var a = KeyShare.Create(DtlsNamedGroup.X25519);
+        using var b = KeyShare.Create(DtlsNamedGroup.X25519);
 
         Assert.HasCount(32, a.PublicKey);
-        CollectionAssert.AreEqual(a.DeriveSecret(b.PublicKey), b.DeriveSecret(a.PublicKey));
+        Assert.AreSequenceEqual(a.DeriveSecret(b.PublicKey), b.DeriveSecret(a.PublicKey));
     }
 
     // RFC 7748 section 6.1: the all-zero point (and the other low-order points) give an all-zero secret.
@@ -31,7 +31,7 @@ public sealed class KeyShareTests
     [DataRow("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")]
     public void X25519_LowOrderShare_IsRefused(string point)
     {
-        using KeyShare share = KeyShare.Create(DtlsNamedGroup.X25519);
+        using var share = KeyShare.Create(DtlsNamedGroup.X25519);
 
         DtlsException refused = Assert.ThrowsExactly<DtlsException>(() =>
             share.DeriveSecret(Convert.FromHexString(point))
@@ -42,7 +42,7 @@ public sealed class KeyShareTests
     [TestMethod]
     public void X25519_ShareOfAnotherLength_IsRefused()
     {
-        using KeyShare share = KeyShare.Create(DtlsNamedGroup.X25519);
+        using var share = KeyShare.Create(DtlsNamedGroup.X25519);
 
         _ = Assert.ThrowsExactly<DtlsException>(() => share.DeriveSecret(new byte[65]));
     }

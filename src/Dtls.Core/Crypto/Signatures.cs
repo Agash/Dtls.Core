@@ -6,8 +6,8 @@ using Dtls.Core.Handshake;
 namespace Dtls.Core.Crypto;
 
 // Signing with this side's certificate key and verifying with the peer's certificate, in the
-// signature schemes of RFC 8446 §4.2.3 that TLS 1.2 shares. In TLS 1.2 an ECDSA scheme names the hash
-// only (RFC 5246 §7.4.1.4.1): any curve signs with either.
+// signature schemes of RFC 9846 section 4.3.3 that TLS 1.2 shares. In TLS 1.2 an ECDSA scheme names the hash
+// only (RFC 5246 section 7.4.1.4.1): any curve signs with either.
 internal static class Signatures
 {
     // The schemes this side accepts from a peer, most preferred first.
@@ -19,6 +19,16 @@ internal static class Signatures
         SignatureScheme.RsaPssRsaeSha384,
         SignatureScheme.RsaPkcs1Sha256,
         SignatureScheme.RsaPkcs1Sha384,
+    ];
+
+    // The schemes DTLS 1.3 accepts, most preferred first. In TLS 1.3 an ECDSA scheme is bound to its
+    // curve and RSA signs only with PSS (RFC 9846 section 4.3.3).
+    public static ImmutableArray<SignatureScheme> Accepted13 { get; } =
+    [
+        SignatureScheme.EcdsaSecp256r1Sha256,
+        SignatureScheme.EcdsaSecp384r1Sha384,
+        SignatureScheme.RsaPssRsaeSha256,
+        SignatureScheme.RsaPssRsaeSha384,
     ];
 
     // The first of the peer's schemes that this side's certificate key can sign with.
@@ -69,15 +79,15 @@ internal static class Signatures
         SignatureScheme scheme,
         ReadOnlySpan<byte> data
     ) =>
-        scheme switch
+        certificate switch
         {
-            SignatureScheme.EcdsaSecp256r1Sha256 or SignatureScheme.EcdsaSecp384r1Sha384 =>
-                certificate.Ecdsa!.SignData(
-                    data,
-                    Hash(scheme),
-                    DSASignatureFormat.Rfc3279DerSequence
-                ),
-            _ => certificate.Rsa!.SignData(data, Hash(scheme), Padding(scheme)),
+            { Ecdsa: { } ecdsa } => ecdsa.SignData(
+                data,
+                Hash(scheme),
+                DSASignatureFormat.Rfc3279DerSequence
+            ),
+            { Rsa: { } rsa } => rsa.SignData(data, Hash(scheme), Padding(scheme)),
+            _ => throw new InvalidOperationException("The credential has no private key."),
         };
 
     // Verifies a signature with a certificate's public key. A scheme that does not match the key, or a
@@ -126,16 +136,6 @@ internal static class Signatures
             return false;
         }
     }
-
-    // The schemes DTLS 1.3 accepts, most preferred first. In TLS 1.3 an ECDSA scheme is bound to its
-    // curve and RSA signs only with PSS (RFC 8446 §4.2.3).
-    public static ImmutableArray<SignatureScheme> Accepted13 { get; } =
-    [
-        SignatureScheme.EcdsaSecp256r1Sha256,
-        SignatureScheme.EcdsaSecp384r1Sha384,
-        SignatureScheme.RsaPssRsaeSha256,
-        SignatureScheme.RsaPssRsaeSha384,
-    ];
 
     public static bool CanSign13(LocalCredential certificate, SignatureScheme scheme) =>
         scheme switch

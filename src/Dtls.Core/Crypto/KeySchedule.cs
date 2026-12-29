@@ -3,7 +3,7 @@ using Dtls.Core.Records;
 
 namespace Dtls.Core.Crypto;
 
-// TLS 1.2's key schedule (RFC 5246 §6.3, §7.4.9, §8.1) with the extended master secret of RFC 7627
+// TLS 1.2's key schedule (RFC 5246 sections 6.3, 7.4.9 and 8.1) with the extended master secret of RFC 7627
 // and the keying material exporter of RFC 5705.
 internal static class KeySchedule
 {
@@ -47,11 +47,12 @@ internal static class KeySchedule
         return master;
     }
 
-    // The record ciphers of epoch 1: key_block = PRF(master, "key expansion", server_random ||
-    // client_random), split into client key, server key, client IV, server IV.
-    public static (RecordCipher Client, RecordCipher Server) RecordCiphers(
+    // One side's record cipher of epoch 1: key_block = PRF(master, "key expansion", server_random || client_random),
+    // which holds the client's key, the server's key, the client's IV and the server's IV.
+    public static RecordCipher RecordCipher(
         CipherSuiteInfo suite,
         ReadOnlySpan<byte> masterSecret,
+        bool client,
         ReadOnlySpan<byte> clientRandom,
         ReadOnlySpan<byte> serverRandom
     )
@@ -69,18 +70,11 @@ internal static class KeySchedule
                 clientRandom,
                 block
             );
-            ReadOnlySpan<byte> blockSpan = block;
-            RecordCipher client = RecordCipher.Create(
+            return new RecordCipher(
                 suite,
-                blockSpan[..key],
-                blockSpan.Slice(2 * key, iv)
+                block.AsSpan(client ? 0 : key, key),
+                block.AsSpan((2 * key) + (client ? 0 : iv), iv)
             );
-            RecordCipher server = RecordCipher.Create(
-                suite,
-                blockSpan.Slice(key, key),
-                blockSpan.Slice((2 * key) + iv, iv)
-            );
-            return (client, server);
         }
         finally
         {
@@ -107,7 +101,7 @@ internal static class KeySchedule
         return verifyData;
     }
 
-    // RFC 5705 §4: PRF(master, label, client_random || server_random [|| context length || context]).
+    // RFC 5705 section 4: PRF(master, label, client_random || server_random [|| context length || context]).
     public static void Export(
         CipherSuiteInfo suite,
         ReadOnlySpan<byte> masterSecret,

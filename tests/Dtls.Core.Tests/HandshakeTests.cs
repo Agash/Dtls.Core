@@ -1,130 +1,79 @@
-using System.Net.Security;
-using System.Security.Authentication;
+using System.Collections.Concurrent;
+using System.Net;
 using System.Security.Cryptography.X509Certificates;
 
 namespace Dtls.Core.Tests;
 
 [TestClass]
-public sealed class HandshakeTests
+public sealed class HandshakeTests(TestContext testContext) : ConnectionTest(testContext)
 {
-    private static readonly TimeSpan s_testTimeout = TimeSpan.FromSeconds(30);
-
-    public TestContext TestContext { get; set; } = null!;
-
     [TestMethod]
-    [DataRow(DtlsKeyType.EcdsaP256, true)]
-    [DataRow(DtlsKeyType.EcdsaP256, false)]
-    [DataRow(DtlsKeyType.EcdsaP384, true)]
-    [DataRow(DtlsKeyType.Rsa2048, true)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.EcdsaP256, true)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.EcdsaP256, false)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.EcdsaP384, true)]
+    [DataRow(DtlsProtocols.Dtls12, DtlsKeyType.Rsa2048, true)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.EcdsaP256, true)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.EcdsaP256, false)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.EcdsaP384, false)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsKeyType.Rsa2048, true)]
     public async Task Handshake_WebRtcPeers_AgreeOnKeysAndCarryData(
+        DtlsProtocols version,
         DtlsKeyType keyType,
         bool cookieExchange
     )
     {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned(keyType);
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned(keyType);
-        DatagramPair path = new();
-
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            path,
-            Client(clientCertificate, serverCertificate),
-            Server(serverCertificate, clientCertificate, cookieExchange)
+        await using ConnectionPair pair = await ConnectAsync(
+            version,
+            server: s => s.CookieExchange = cookieExchange,
+            keyType: keyType
         );
-        await using (client)
-        await using (server)
-        {
-            Assert.AreEqual(client.NegotiatedCipherSuite, server.NegotiatedCipherSuite);
-            Assert.AreEqual(client.NegotiatedGroup, server.NegotiatedGroup);
-            Assert.AreEqual(
-                SrtpProtectionProfile.AeadAes128Gcm,
-                client.SrtpKeyingMaterial!.Profile
-            );
-            AssertSameKeys(client.SrtpKeyingMaterial, server.SrtpKeyingMaterial!);
-            Assert.AreEqual(serverCertificate.Thumbprint, client.RemoteCertificate!.Thumbprint);
-            Assert.AreEqual(clientCertificate.Thumbprint, server.RemoteCertificate!.Thumbprint);
 
-            byte[] clientExport = new byte[40];
-            byte[] serverExport = new byte[40];
-            client.ExportKeyingMaterial("EXPORTER-test", [1, 2, 3], clientExport);
-            server.ExportKeyingMaterial("EXPORTER-test", [1, 2, 3], serverExport);
-            CollectionAssert.AreEqual(clientExport, serverExport);
-
-            await AssertCarriesAsync(client, server);
-            await AssertCarriesAsync(server, client);
-        }
+        Assert.AreEqual(version, pair.Client.NegotiatedProtocol);
+        AssertAgree(pair);
+        await TalkAsync(pair);
     }
 
+    // The path loses the first transmission of every flight in both directions, and every third datagram after that, so
+    // each side has to retransmit and to answer retransmissions.
     [TestMethod]
-    public async Task Handshake_OverALossyPath_Completes()
+    [DataRow(DtlsProtocols.Dtls12)]
+    [DataRow(DtlsProtocols.Dtls13)]
+    public async Task Handshake_OverALossyPath_Completes(DtlsProtocols version)
     {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
-
-        // Lose the first transmission of every flight in both directions, and every third datagram
-        // after that, so each side has to retransmit and to answer retransmissions.
         DatagramPair path = new(
             toServer: static (i, _) => i != 0 && i % 3 != 1,
             toClient: static (i, _) => i != 0 && i % 3 != 2
         );
-        DtlsClientConnectionOptions clientOptions = Client(clientCertificate, serverCertificate);
-        DtlsServerConnectionOptions serverOptions = Server(
-            serverCertificate,
-            clientCertificate,
-            cookieExchange: true
-        );
-        clientOptions.InitialRetransmissionTimeout = TimeSpan.FromMilliseconds(100);
-        serverOptions.InitialRetransmissionTimeout = TimeSpan.FromMilliseconds(100);
 
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            path,
-            clientOptions,
-            serverOptions
+        await using ConnectionPair pair = await ConnectAsync(path, version, static o =>
+            o.InitialRetransmissionTimeout = TimeSpan.FromMilliseconds(100)
         );
-        await using (client)
-        await using (server)
-        {
-            AssertSameKeys(client.SrtpKeyingMaterial!, server.SrtpKeyingMaterial!);
-        }
+
+        AssertAgree(pair);
     }
 
     [TestMethod]
-    public async Task Handshake_SmallDatagrams_FragmentsTheFlights()
+    [DataRow(DtlsProtocols.Dtls12)]
+    [DataRow(DtlsProtocols.Dtls13)]
+    public async Task Handshake_SmallDatagrams_FragmentsTheFlights(DtlsProtocols version)
     {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned(
-            DtlsKeyType.Rsa2048
-        );
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned(
-            DtlsKeyType.Rsa2048
-        );
-        int largest = 0;
+        ConcurrentQueue<int> sizes = new();
         DatagramPair path = new(toServer: (_, d) => Track(d), toClient: (_, d) => Track(d));
-        DtlsClientConnectionOptions clientOptions = Client(clientCertificate, serverCertificate);
-        DtlsServerConnectionOptions serverOptions = Server(
-            serverCertificate,
-            clientCertificate,
-            cookieExchange: true
-        );
-        clientOptions.MaximumDatagramSize = 256;
-        serverOptions.MaximumDatagramSize = 256;
 
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
+        await using ConnectionPair pair = await ConnectAsync(
             path,
-            clientOptions,
-            serverOptions
+            version,
+            static o => o.MaximumDatagramSize = 256,
+            keyType: DtlsKeyType.Rsa2048
         );
-        await using (client)
-        await using (server)
-        {
-            Assert.IsLessThanOrEqualTo(256, largest);
-            await AssertCarriesAsync(client, server);
-        }
+
+        AssertAgree(pair);
+        await TalkAsync(pair);
+        Assert.IsLessThanOrEqualTo(256, sizes.Max());
 
         bool Track(byte[] datagram)
         {
-            _ = Interlocked.Exchange(
-                ref largest,
-                Math.Max(Volatile.Read(ref largest), datagram.Length)
-            );
+            sizes.Enqueue(datagram.Length);
             return true;
         }
     }
@@ -132,323 +81,167 @@ public sealed class HandshakeTests
     [TestMethod]
     public async Task Handshake_WrongFingerprint_FailsBothSides()
     {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
         using X509Certificate2 impostor = DtlsCertificates.CreateSelfSigned();
-        DatagramPair path = new();
 
-        Task<DtlsConnection> server = DtlsConnection
-            .AcceptAsync(
-                path.Server,
-                Server(serverCertificate, clientCertificate, cookieExchange: true),
-                TestContext.CancellationToken
-            )
-            .AsTask();
-        Task<DtlsConnection> client = DtlsConnection
-            .ConnectAsync(
-                path.Client,
-                Client(clientCertificate, impostor),
-                TestContext.CancellationToken
-            )
-            .AsTask();
-
-        AuthenticationException clientError =
-            await Assert.ThrowsExactlyAsync<AuthenticationException>(() =>
-                client.WaitAsync(s_testTimeout, TestContext.CancellationToken)
-            );
-        AuthenticationException serverError =
-            await Assert.ThrowsExactlyAsync<AuthenticationException>(() =>
-                server.WaitAsync(s_testTimeout, TestContext.CancellationToken)
-            );
-
-        DtlsException clientDtls = Assert.IsInstanceOfType<DtlsException>(
-            clientError.InnerException
+        (DtlsException client, DtlsException server) = await FailAsync(
+            new DatagramPair(),
+            client: c =>
+                c.ClientAuthenticationOptions.RemoteCertificateValidationCallback = DtlsFingerprint
+                    .Compute(impostor)
+                    .CreateValidationCallback()
         );
-        Assert.AreEqual(DtlsAlert.BadCertificate, clientDtls.Alert);
-        Assert.IsFalse(clientDtls.IsRemote);
-        DtlsException serverDtls = Assert.IsInstanceOfType<DtlsException>(
-            serverError.InnerException
-        );
-        Assert.AreEqual(DtlsAlert.BadCertificate, serverDtls.Alert);
-        Assert.IsTrue(serverDtls.IsRemote);
+
+        Assert.AreEqual(DtlsAlert.BadCertificate, client.Alert);
+        Assert.IsFalse(client.IsRemote);
+        Assert.AreEqual(DtlsAlert.BadCertificate, server.Alert);
+        Assert.IsTrue(server.IsRemote);
     }
 
     [TestMethod]
     public async Task Handshake_NoCommonSrtpProfile_Fails()
     {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
-        DatagramPair path = new();
-        DtlsClientConnectionOptions clientOptions = Client(clientCertificate, serverCertificate);
-        clientOptions.SrtpProtectionProfiles = [SrtpProtectionProfile.Aes128CmHmacSha132];
-
-        Task<DtlsConnection> server = DtlsConnection
-            .AcceptAsync(
-                path.Server,
-                Server(serverCertificate, clientCertificate, cookieExchange: false),
-                TestContext.CancellationToken
-            )
-            .AsTask();
-        Task<DtlsConnection> client = DtlsConnection
-            .ConnectAsync(path.Client, clientOptions, TestContext.CancellationToken)
-            .AsTask();
-
-        AuthenticationException serverError =
-            await Assert.ThrowsExactlyAsync<AuthenticationException>(() =>
-                server.WaitAsync(s_testTimeout, TestContext.CancellationToken)
-            );
-        AuthenticationException clientError =
-            await Assert.ThrowsExactlyAsync<AuthenticationException>(() =>
-                client.WaitAsync(s_testTimeout, TestContext.CancellationToken)
-            );
-
-        Assert.AreEqual(
-            DtlsAlert.HandshakeFailure,
-            ((DtlsException)serverError.InnerException!).Alert
+        (DtlsException client, DtlsException server) = await FailAsync(
+            new DatagramPair(),
+            client: static c =>
+                c.SrtpProtectionProfiles = [SrtpProtectionProfile.Aes128CmHmacSha132]
         );
-        Assert.IsTrue(((DtlsException)clientError.InnerException!).IsRemote);
+
+        Assert.AreEqual(DtlsAlert.HandshakeFailure, server.Alert);
+        Assert.IsTrue(client.IsRemote);
     }
 
     [TestMethod]
     public async Task Handshake_NoPeer_TimesOut()
     {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
+        using CertificatePair certificates = new();
         DatagramPair path = new();
-        DtlsClientConnectionOptions options = Client(clientCertificate, serverCertificate);
+        DtlsClientConnectionOptions options = certificates.ClientOptions();
         options.HandshakeTimeout = TimeSpan.FromMilliseconds(500);
         options.InitialRetransmissionTimeout = TimeSpan.FromMilliseconds(100);
 
-        await Assert.ThrowsExactlyAsync<TimeoutException>(() =>
-            DtlsConnection
-                .ConnectAsync(path.Client, options, TestContext.CancellationToken)
-                .AsTask()
-                .WaitAsync(s_testTimeout, TestContext.CancellationToken)
+        _ = await Assert.ThrowsExactlyAsync<TimeoutException>(() =>
+            DtlsConnection.ConnectAsync(path.Client, options, Token).AsTask()
         );
         Assert.IsGreaterThan(1, path.Client.Sent);
+    }
+
+    // The first ClientHello is refused by the host, which on a connected socket is reported to the sender.
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Handshake_PeerNotListeningYet_ConnectsOnceItIs(bool connectedSocket)
+    {
+        using CertificatePair certificates = new();
+        IPEndPoint address = Loopback.At(Loopback.FreePort());
+        using UdpDatagramTransport clientSide = connectedSocket
+            ? UdpDatagramTransport.Connect(address)
+            : UdpDatagramTransport.Bind(address);
+        DtlsClientConnectionOptions options = certificates.ClientOptions();
+        options.LoggerFactory = Log;
+        options.InitialRetransmissionTimeout = TimeSpan.FromMilliseconds(100);
+
+        Task<DtlsConnection> connecting = DtlsConnection
+            .ConnectAsync(clientSide, options, Token)
+            .AsTask();
+        await Log.WaitForAsync("No answer to the last flight", Token);
+        using ListeningTransport serverSide = new(address.Port);
+        await using DtlsConnection server = await DtlsConnection.AcceptAsync(
+            serverSide,
+            certificates.ServerOptions(),
+            Token
+        );
+        await using DtlsConnection client = await connecting;
+
+        await CarriesAsync(client, server);
+        await CarriesAsync(server, client);
+        Assert.AreEqual(address, clientSide.RemoteEndPoint);
     }
 
     [TestMethod]
     public async Task Handshake_Cancelled_Throws()
     {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
-        DatagramPair path = new();
-        using CancellationTokenSource cancel = new(TimeSpan.FromMilliseconds(200));
+        using CertificatePair certificates = new();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        DatagramPair path = new(toServer: (_, _) => !started.TrySetResult());
 
-        await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            DtlsConnection
-                .ConnectAsync(
-                    path.Client,
-                    Client(clientCertificate, serverCertificate),
-                    cancel.Token
-                )
-                .AsTask()
-        );
+        Task connecting = DtlsConnection
+            .ConnectAsync(path.Client, certificates.ClientOptions(), cancel.Token)
+            .AsTask();
+        await started.Task.WaitAsync(Token);
+        await cancel.CancelAsync();
+
+        _ = await Assert.ThrowsAsync<OperationCanceledException>(() => connecting);
     }
 
-    // RFC 5246 section 7.2.1: a DTLS 1.2 close_notify closes both directions. RFC 8446 section 6.1:
+    // RFC 5246 section 7.2.1: a DTLS 1.2 close_notify closes both directions. RFC 9846 section 6.1:
     // a DTLS 1.3 close_notify closes only the sender's writing, so the other side may go on sending.
     [TestMethod]
     [DataRow(DtlsProtocols.Dtls12)]
     [DataRow(DtlsProtocols.Dtls13)]
-    public async Task CloseAsync_ByThePeer_EndsReceiving(DtlsProtocols protocol)
+    public async Task CloseAsync_ByThePeer_EndsReceiving(DtlsProtocols version)
     {
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(protocol);
-        await using (client)
-        await using (server)
-        {
-            await client.SendAsync(new byte[] { 7 }, TestContext.CancellationToken);
-            await client.CloseAsync(TestContext.CancellationToken);
+        await using ConnectionPair pair = await ConnectAsync(version);
 
-            Assert.AreEqual(1, await ReceiveAsync(server));
-            Assert.AreEqual(0, await ReceiveAsync(server));
-            if (protocol == DtlsProtocols.Dtls12)
-            {
-                DtlsException error = await Assert.ThrowsExactlyAsync<DtlsException>(() =>
-                    server.SendAsync(new byte[] { 1 }, TestContext.CancellationToken).AsTask()
-                );
-                Assert.IsTrue(error.IsRemote);
-            }
-            else
-            {
-                await server.SendAsync(new byte[] { 1 }, TestContext.CancellationToken);
-            }
+        await pair.Client.SendAsync(new byte[] { 7 }, Token);
+        await pair.Client.CloseAsync(Token);
+
+        Assert.HasCount(1, await ReceiveAsync(pair.Server));
+        Assert.IsEmpty(await ReceiveAsync(pair.Server));
+        if (version == DtlsProtocols.Dtls12)
+        {
+            Assert.IsTrue((await RefusesToSendAsync(pair.Server)).IsRemote);
+        }
+        else
+        {
+            await pair.Server.SendAsync(new byte[] { 1 }, Token);
         }
     }
 
     [TestMethod]
     public async Task ShutdownAsync_Dtls13_PeerKeepsSendingUntilItShutsDown()
     {
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(DtlsProtocols.Dtls13);
-        await using (client)
-        await using (server)
-        {
-            await client.SendAsync(new byte[] { 7 }, TestContext.CancellationToken);
-            await client.ShutdownAsync(TestContext.CancellationToken);
+        await using ConnectionPair pair = await ConnectAsync(DtlsProtocols.Dtls13);
 
-            Assert.AreEqual(1, await ReceiveAsync(server));
-            Assert.AreEqual(0, await ReceiveAsync(server));
-            DtlsException error = await Assert.ThrowsExactlyAsync<DtlsException>(() =>
-                client.SendAsync(new byte[] { 1 }, TestContext.CancellationToken).AsTask()
-            );
-            Assert.IsFalse(error.IsRemote);
+        await pair.Client.SendAsync(new byte[] { 7 }, Token);
+        await pair.Client.ShutdownAsync(Token);
 
-            await server.SendAsync(new byte[] { 1, 2 }, TestContext.CancellationToken);
-            Assert.AreEqual(2, await ReceiveAsync(client));
+        Assert.HasCount(1, await ReceiveAsync(pair.Server));
+        Assert.IsEmpty(await ReceiveAsync(pair.Server));
+        Assert.IsFalse((await RefusesToSendAsync(pair.Client)).IsRemote);
 
-            await server.ShutdownAsync(TestContext.CancellationToken);
-            Assert.AreEqual(0, await ReceiveAsync(client));
-            _ = await Assert.ThrowsExactlyAsync<DtlsException>(() =>
-                server.SendAsync(new byte[] { 1 }, TestContext.CancellationToken).AsTask()
-            );
-        }
+        await pair.Server.SendAsync(new byte[] { 1, 2 }, Token);
+        Assert.HasCount(2, await ReceiveAsync(pair.Client));
+
+        await pair.Server.ShutdownAsync(Token);
+        Assert.IsEmpty(await ReceiveAsync(pair.Client));
+        _ = await RefusesToSendAsync(pair.Server);
     }
 
     [TestMethod]
     public async Task ShutdownAsync_Dtls12_ClosesBothDirections()
     {
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(DtlsProtocols.Dtls12);
-        await using (client)
-        await using (server)
-        {
-            await client.ShutdownAsync(TestContext.CancellationToken);
+        await using ConnectionPair pair = await ConnectAsync(DtlsProtocols.Dtls12);
 
-            Assert.AreEqual(0, await ReceiveAsync(server));
-            DtlsException error = await Assert.ThrowsExactlyAsync<DtlsException>(() =>
-                server.SendAsync(new byte[] { 1 }, TestContext.CancellationToken).AsTask()
-            );
-            Assert.IsTrue(error.IsRemote);
-            Assert.AreEqual(0, await ReceiveAsync(client));
-        }
+        await pair.Client.ShutdownAsync(Token);
+
+        Assert.IsEmpty(await ReceiveAsync(pair.Server));
+        Assert.IsTrue((await RefusesToSendAsync(pair.Server)).IsRemote);
+        Assert.IsEmpty(await ReceiveAsync(pair.Client));
     }
-
-    private async Task<(DtlsConnection Client, DtlsConnection Server)> ConnectAsync(
-        DtlsProtocols protocol
-    )
-    {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
-        DtlsClientConnectionOptions clientOptions = Client(clientCertificate, serverCertificate);
-        clientOptions.EnabledProtocols = protocol;
-        DtlsServerConnectionOptions serverOptions = Server(
-            serverCertificate,
-            clientCertificate,
-            cookieExchange: true
-        );
-        serverOptions.EnabledProtocols = protocol;
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            new DatagramPair(),
-            clientOptions,
-            serverOptions
-        );
-        Assert.AreEqual(protocol, client.NegotiatedProtocol);
-        return (client, server);
-    }
-
-    private async Task<int> ReceiveAsync(DtlsConnection connection) =>
-        await connection
-            .ReceiveAsync(new byte[2048], TestContext.CancellationToken)
-            .AsTask()
-            .WaitAsync(s_testTimeout, TestContext.CancellationToken);
 
     [TestMethod]
     public async Task ExportKeyingMaterial_ReservedLabel_Throws()
     {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            new DatagramPair(),
-            Client(clientCertificate, serverCertificate),
-            Server(serverCertificate, clientCertificate, cookieExchange: false)
+        await using ConnectionPair pair = await ConnectAsync(DtlsProtocols.Dtls12);
+
+        _ = Assert.ThrowsExactly<ArgumentException>(() =>
+            pair.Client.ExportKeyingMaterial("master secret", new byte[16])
         );
-        await using (client)
-        await using (server)
-        {
-            Assert.ThrowsExactly<ArgumentException>(() =>
-                client.ExportKeyingMaterial("master secret", new byte[16])
-            );
-        }
     }
 
-    private async Task<(DtlsConnection Client, DtlsConnection Server)> ConnectAsync(
-        DatagramPair path,
-        DtlsClientConnectionOptions clientOptions,
-        DtlsServerConnectionOptions serverOptions
-    )
-    {
-        Task<DtlsConnection> server = DtlsConnection
-            .AcceptAsync(path.Server, serverOptions, TestContext.CancellationToken)
-            .AsTask();
-        Task<DtlsConnection> client = DtlsConnection
-            .ConnectAsync(path.Client, clientOptions, TestContext.CancellationToken)
-            .AsTask();
-        await Task.WhenAll(server, client).WaitAsync(s_testTimeout, TestContext.CancellationToken);
-        return (await client, await server);
-    }
-
-    private async Task AssertCarriesAsync(DtlsConnection from, DtlsConnection to)
-    {
-        byte[] message = new byte[from.MaximumApplicationDataSize];
-        Random.Shared.NextBytes(message);
-        await from.SendAsync(message, TestContext.CancellationToken);
-        byte[] buffer = new byte[4096];
-        int length = await to.ReceiveAsync(buffer, TestContext.CancellationToken)
-            .AsTask()
-            .WaitAsync(s_testTimeout, TestContext.CancellationToken);
-        CollectionAssert.AreEqual(message, buffer[..length]);
-    }
-
-    private static void AssertSameKeys(SrtpKeyingMaterial a, SrtpKeyingMaterial b)
-    {
-        Assert.AreEqual(a.Profile, b.Profile);
-        CollectionAssert.AreEqual(a.ClientMasterKey.ToArray(), b.ClientMasterKey.ToArray());
-        CollectionAssert.AreEqual(a.ClientMasterSalt.ToArray(), b.ClientMasterSalt.ToArray());
-        CollectionAssert.AreEqual(a.ServerMasterKey.ToArray(), b.ServerMasterKey.ToArray());
-        CollectionAssert.AreEqual(a.ServerMasterSalt.ToArray(), b.ServerMasterSalt.ToArray());
-        CollectionAssert.AreNotEqual(a.ClientMasterKey.ToArray(), a.ServerMasterKey.ToArray());
-    }
-
-    internal static DtlsClientConnectionOptions Client(
-        X509Certificate2 own,
-        X509Certificate2 expectedPeer
-    ) =>
-        new()
-        {
-            ClientAuthenticationOptions = new SslClientAuthenticationOptions
-            {
-                ClientCertificates = [own],
-                RemoteCertificateValidationCallback = DtlsFingerprint
-                    .Compute(expectedPeer)
-                    .CreateValidationCallback(),
-            },
-            SrtpProtectionProfiles =
-            [
-                SrtpProtectionProfile.AeadAes128Gcm,
-                SrtpProtectionProfile.Aes128CmHmacSha180,
-            ],
-        };
-
-    internal static DtlsServerConnectionOptions Server(
-        X509Certificate2 own,
-        X509Certificate2 expectedPeer,
-        bool cookieExchange
-    ) =>
-        new()
-        {
-            ServerAuthenticationOptions = new SslServerAuthenticationOptions
-            {
-                ServerCertificate = own,
-                ClientCertificateRequired = true,
-                RemoteCertificateValidationCallback = DtlsFingerprint
-                    .Compute(expectedPeer)
-                    .CreateValidationCallback(),
-            },
-            SrtpProtectionProfiles =
-            [
-                SrtpProtectionProfile.AeadAes128Gcm,
-                SrtpProtectionProfile.Aes128CmHmacSha180,
-            ],
-            CookieExchange = cookieExchange,
-        };
+    private Task<DtlsException> RefusesToSendAsync(DtlsConnection connection) =>
+        Assert.ThrowsExactlyAsync<DtlsException>(() =>
+            connection.SendAsync(new byte[] { 1 }, Token).AsTask()
+        );
 }

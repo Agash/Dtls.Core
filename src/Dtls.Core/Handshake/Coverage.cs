@@ -23,8 +23,8 @@ internal class Coverage(HandshakeType type, int length)
     public void Cover(int offset, int count)
     {
         Span<bool> have = _have.AsSpan(offset, count);
-        _missing -= count - have.Count(true);
-        have.Fill(true);
+        _missing -= count - have.Count(value: true);
+        have.Fill(value: true);
     }
 
     // The first gap at or after a position; its length is 0 when there is none.

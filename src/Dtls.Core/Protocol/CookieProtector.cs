@@ -87,7 +87,7 @@ internal sealed class CookieProtector
 
     private byte[] Mac(byte kind, ReadOnlySpan<byte> content, ClientHello hello)
     {
-        using IncrementalHash hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, _secret);
+        using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, _secret);
         hmac.AppendData([kind, (byte)hello.SessionId.Length]);
         hmac.AppendData(hello.Random);
         hmac.AppendData(hello.SessionId);

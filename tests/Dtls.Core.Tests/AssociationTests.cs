@@ -10,7 +10,60 @@ public sealed class AssociationTests
 {
     private const long NoFailureLimit = 1L << 36;
 
-    private static readonly TimeSpan s_retransmission = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan _retransmission = TimeSpan.FromSeconds(1);
+
+    // RFC 9846 section 4.3.1: a client that shares no version is told so, before any cookie, and the server stays ready
+    // for the genuine client, whose address it may have been.
+    [TestMethod]
+    [DataRow(DtlsProtocols.Dtls12, DtlsProtocols.Dtls13)]
+    [DataRow(DtlsProtocols.Dtls13, DtlsProtocols.Dtls12)]
+    public void Receive_HelloWithoutASharedVersion_IsRefusedAndForgotten(
+        DtlsProtocols clientVersion,
+        DtlsProtocols serverVersion
+    )
+    {
+        using AssociationPair pair = new(clientVersion, server: server =>
+            server.EnabledProtocols = serverVersion
+        );
+
+        pair.Client.Association.Start();
+        pair.Server.Association.Start();
+        pair.Pump();
+
+        Assert.AreEqual(AssociationState.Failed, pair.Client.Association.State);
+        Assert.AreEqual(
+            DtlsAlert.ProtocolVersion,
+            Assert.IsInstanceOfType<DtlsException>(pair.Client.Association.Error).Alert
+        );
+        Assert.AreEqual(AssociationState.Handshaking, pair.Server.Association.State);
+        Assert.HasCount(1, pair.Server.Sent);
+    }
+
+    // A cookie proves the client's address only once it is verified: a hello with a made-up one ends nothing.
+    [TestMethod]
+    public void Receive_UnacceptableHelloWithAMadeUpCookie_LeavesTheServerReady()
+    {
+        using AssociationPair pair = new(DtlsProtocols.Dtls13);
+        pair.Client.Association.Start();
+        pair.Server.Association.Start();
+        pair.Client.Arrives = static _ => false;
+        pair.Pump();
+
+        pair.Server.Receive(
+            HelloDatagram.Rewrite(pair.Client.Sent[^1], static hello =>
+                hello with
+                {
+                    CipherSuites = [0x1399],
+                    Extensions = hello.Extensions.Add(
+                        ExtensionType.Cookie,
+                        Messages13.Cookie([1, 2, 3])
+                    ),
+                }
+            )
+        );
+
+        Assert.AreEqual(AssociationState.Handshaking, pair.Server.Association.State);
+    }
 
     [TestMethod]
     [DataRow(true)]
@@ -71,7 +124,7 @@ public sealed class AssociationTests
         Assert.AreEqual(3, pair.Client.Epochs.Write);
 
         loser.Arrives = static _ => true;
-        pair.Advance(s_retransmission);
+        pair.Advance(_retransmission);
 
         Assert.AreEqual((4, 4), pair.Client.Epochs);
         Assert.AreEqual((4, 4), pair.Server.Epochs);
@@ -92,7 +145,7 @@ public sealed class AssociationTests
         pair.Pump();
         pair.Server.Receive(late);
 
-        CollectionAssert.AreEqual("early"u8.ToArray(), pair.Server.Received[^1]);
+        Assert.AreSequenceEqual("early"u8.ToArray(), pair.Server.Received[^1]);
     }
 
     [TestMethod]
@@ -195,7 +248,7 @@ public sealed class AssociationTests
             pair.Pump();
         }
 
-        Assert.IsGreaterThanOrEqualTo(6, (int)pair.Client.Epochs.Write);
+        Assert.IsGreaterThanOrEqualTo(6, pair.Client.Epochs.Write);
         Assert.AreEqual(pair.Client.Epochs.Write, pair.Server.Epochs.Read);
         Assert.HasCount(200, pair.Server.Received);
         Assert.AreEqual(0, pair.Client.Association.Statistics.ApplicationRecordsHeldBack);
@@ -223,7 +276,7 @@ public sealed class AssociationTests
         // Once the peer's acknowledgement gets through, the new keys go in and records flow again.
         pair.Pump();
         pair.Server.Arrives = static _ => true;
-        pair.Advance(s_retransmission);
+        pair.Advance(_retransmission);
         pair.Talk();
     }
 
@@ -287,7 +340,7 @@ public sealed class AssociationTests
         }
 
         Assert.AreEqual(AssociationState.Connected, pair.Server.Association.State);
-        Assert.IsGreaterThan(3, (int)pair.Server.Epochs.Read);
+        Assert.IsGreaterThan(3, pair.Server.Epochs.Read);
         pair.Talk();
     }
 
@@ -307,6 +360,31 @@ public sealed class AssociationTests
         }
 
         Assert.AreEqual(AssociationState.Failed, pair.Server.Association.State);
+    }
+
+    // RFC 9147 section 9: a side has one RequestConnectionId open at a time; a lost one is sent again.
+    [TestMethod]
+    public void RequestConnectionIds_WhileOneIsUnanswered_IsRefusedUntilTheAnswer()
+    {
+        using AssociationPair pair = new(
+            DtlsProtocols.Dtls13,
+            static client => client.ConnectionIdLength = 8,
+            static server => server.ConnectionIdLength = 8
+        );
+        pair.Connect();
+        ConnectionIds ids = pair.Client.Association.ConnectionIds;
+        pair.Client.Arrives = static _ => false;
+        ids.Request(4);
+        pair.Pump();
+
+        _ = Assert.ThrowsExactly<InvalidOperationException>(() => ids.Request(1));
+
+        pair.Client.Arrives = static _ => true;
+        pair.Advance(_retransmission);
+        Assert.AreEqual(4, ids.Spares);
+        ids.Request(1);
+        pair.Pump();
+        Assert.AreEqual(5, ids.Spares);
     }
 
     // The return routability check needs connection IDs and both sides (draft-ietf-tls-dtls-rrc section 3).

@@ -15,7 +15,7 @@ public sealed class ReassemblerTests
         Assert.IsTrue(Add(reassembler, body, 0, 70, authenticated: true));
 
         Assert.IsTrue(reassembler.TryDequeue(out HandshakeMessage message));
-        CollectionAssert.AreEqual(body, message.Body);
+        Assert.AreSequenceEqual(body, message.Body);
     }
 
     [TestMethod]
@@ -45,7 +45,7 @@ public sealed class ReassemblerTests
 
         Assert.IsTrue(Add(reassembler, body, 0, 100, authenticated: false));
         Assert.IsTrue(reassembler.TryDequeue(out HandshakeMessage message));
-        CollectionAssert.AreEqual(body, message.Body);
+        Assert.AreSequenceEqual(body, message.Body);
     }
 
     [TestMethod]
@@ -64,7 +64,7 @@ public sealed class ReassemblerTests
         _ = Add(reassembler, body, 60, 40, authenticated: false);
 
         Assert.IsTrue(reassembler.TryDequeue(out HandshakeMessage message));
-        CollectionAssert.AreEqual(body, message.Body);
+        Assert.AreSequenceEqual(body, message.Body);
         Assert.IsFalse(reassembler.TryDequeue(out _));
     }
 
@@ -79,7 +79,7 @@ public sealed class ReassemblerTests
         Assert.IsTrue(Add(reassembler, body, 0, 100, authenticated: true));
 
         Assert.IsTrue(reassembler.TryDequeue(out HandshakeMessage message));
-        CollectionAssert.AreEqual(body, message.Body);
+        Assert.AreSequenceEqual(body, message.Body);
     }
 
     [TestMethod]

@@ -34,7 +34,7 @@ internal sealed class ServerHandshake12 : Handshake12
                     : HandshakeStep.ClientKeyExchange;
                 break;
             case (HandshakeStep.ClientCertificate, HandshakeType.Certificate):
-                CertificateMessage certificate = CertificateMessage.Decode(message.Body);
+                var certificate = CertificateMessage.Decode(message.Body);
                 if (certificate.Chain.IsEmpty)
                 {
                     throw DtlsException.HandshakeFailure(
@@ -47,6 +47,7 @@ internal sealed class ServerHandshake12 : Handshake12
                 Step = HandshakeStep.ClientKeyExchange;
                 break;
             case (HandshakeStep.ClientKeyExchange, HandshakeType.ClientKeyExchange):
+                // ! This side sent its share before.
                 byte[] premasterSecret = _keyShare!.DeriveSecret(
                     ClientKeyExchange.Decode(message.Body).PublicKey
                 );
@@ -59,7 +60,8 @@ internal sealed class ServerHandshake12 : Handshake12
                     : HandshakeStep.Finished;
                 break;
             case (HandshakeStep.ClientCertificateVerify, HandshakeType.CertificateVerify):
-                CertificateVerify verify = CertificateVerify.Decode(message.Body);
+                var verify = CertificateVerify.Decode(message.Body);
+                // ! This step follows only a certificate.
                 if (
                     !Signatures.Verify(
                         Negotiated.RemoteCertificate!,
@@ -188,6 +190,7 @@ internal sealed class ServerHandshake12 : Handshake12
     // ServerHelloDone.
     private void SendServerHelloFlight(DtlsNamedGroup group)
     {
+        // ! A server always has a credential.
         LocalCredential credential = Settings.Credential!;
         Extensions extensions = new();
         if (_secureRenegotiation)
@@ -266,6 +269,7 @@ internal sealed class ServerHandshake12 : Handshake12
     // client's whole flight 5 arrives again.
     private void SendFinishedFlight()
     {
+        // ! The client's key exchange, which makes the keys, came before.
         Context.Writer.Install(_write!);
         _write = null;
         Flight flight = new();

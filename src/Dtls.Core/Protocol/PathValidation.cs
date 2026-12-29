@@ -14,7 +14,7 @@ internal sealed class PathValidation(HandshakeContext context)
     private const int CookieLength = 8;
 
     // Section 5.5: T is one second when nothing tells the RTT of the path in use.
-    private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan _timeout = TimeSpan.FromSeconds(1);
 
     private byte[]? _cookie;
     private bool _validated;
@@ -32,7 +32,7 @@ internal sealed class PathValidation(HandshakeContext context)
         }
 
         _cookie = RandomNumberGenerator.GetBytes(CookieLength);
-        Deadline = context.Settings.TimeProvider.TimestampAfter(s_timeout);
+        Deadline = context.Settings.TimeProvider.TimestampAfter(_timeout);
         Send(Challenge, _cookie);
         context.Logger.PathChallenged();
     }
@@ -81,7 +81,7 @@ internal sealed class PathValidation(HandshakeContext context)
         {
             _cookie = null;
             Deadline = long.MaxValue;
-            context.Logger.PathNotValidated(s_timeout);
+            context.Logger.PathNotValidated(_timeout);
         }
     }
 

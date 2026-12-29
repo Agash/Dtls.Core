@@ -1,52 +1,42 @@
-using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Dtls.Core.Tests;
 
 [TestClass]
-public sealed class DependencyInjectionTests
+public sealed class DependencyInjectionTests(TestContext testContext) : ConnectionTest(testContext)
 {
-    public TestContext TestContext { get; set; } = null!;
-
     [TestMethod]
     public async Task AddDtls_NamedOptions_ConnectWithTheApplicationsLogger()
     {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
-        TestLog log = new();
+        using CertificatePair certificates = new();
         ServiceCollection services = new();
         _ = services
-            .AddSingleton<ILoggerFactory>(log)
+            .AddSingleton<ILoggerFactory>(Log)
             .AddDtlsClient("webrtc", options =>
-                Copy(HandshakeTests.Client(clientCertificate, serverCertificate), options)
+                options.ClientAuthenticationOptions = certificates
+                    .ClientOptions()
+                    .ClientAuthenticationOptions
             )
             .AddDtlsServer("webrtc", options =>
-                Copy(
-                    HandshakeTests.Server(
-                        serverCertificate,
-                        clientCertificate,
-                        cookieExchange: true
-                    ),
-                    options
-                )
+                options.ServerAuthenticationOptions = certificates
+                    .ServerOptions()
+                    .ServerAuthenticationOptions
             );
         await using ServiceProvider provider = services.BuildServiceProvider();
         DtlsConnectionFactory factory = provider.GetRequiredService<DtlsConnectionFactory>();
         DatagramPair path = new();
 
-        Task<DtlsConnection> accepting = factory
-            .AcceptAsync(path.Server, "webrtc", TestContext.CancellationToken)
-            .AsTask();
+        Task<DtlsConnection> accepting = factory.AcceptAsync(path.Server, "webrtc", Token).AsTask();
         await using DtlsConnection client = await factory.ConnectAsync(
             path.Client,
             "webrtc",
-            TestContext.CancellationToken
+            Token
         );
         await using DtlsConnection server = await accepting;
 
-        Assert.AreEqual(client.SrtpKeyingMaterial!.Profile, server.SrtpKeyingMaterial!.Profile);
-        Assert.Contains("DTLS connected", log.ToString());
+        Assert.AreEqual(client.NegotiatedCipherSuite, server.NegotiatedCipherSuite);
+        Assert.Contains("DTLS connected", Log.ToString());
     }
 
     [TestMethod]
@@ -55,22 +45,9 @@ public sealed class DependencyInjectionTests
         ServiceCollection services = new();
         _ = services.AddDtls().AddDtls();
 
-        Assert.HasCount(
-            1,
-            services.Where(static d => d.ServiceType == typeof(DtlsConnectionFactory))
+        _ = Assert.ContainsSingle(
+            static d => d.ServiceType == typeof(DtlsConnectionFactory),
+            services
         );
-    }
-
-    private static void Copy(DtlsClientConnectionOptions from, DtlsClientConnectionOptions to)
-    {
-        to.ClientAuthenticationOptions = from.ClientAuthenticationOptions;
-        to.SrtpProtectionProfiles = from.SrtpProtectionProfiles;
-    }
-
-    private static void Copy(DtlsServerConnectionOptions from, DtlsServerConnectionOptions to)
-    {
-        to.ServerAuthenticationOptions = from.ServerAuthenticationOptions;
-        to.SrtpProtectionProfiles = from.SrtpProtectionProfiles;
-        to.CookieExchange = from.CookieExchange;
     }
 }

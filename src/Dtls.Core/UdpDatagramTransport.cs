@@ -11,20 +11,26 @@ public sealed class UdpDatagramTransport : IMobileDatagramTransport, IDisposable
 {
     private readonly bool _ownsSocket;
 
+    // Connected: the peer. The socket itself forgets it on Linux once a datagram was refused.
+    private readonly IPEndPoint? _connectedTo;
+
     // Unconnected: where the last datagram came from, and where datagrams go. Both are SocketAddress so
     // receiving and sending allocate nothing; the peer is replaced whole, never written in place, since
     // sends read it concurrently.
     private readonly SocketAddress? _lastSender;
     private SocketAddress? _peer;
 
-    /// <summary>Uses a UDP socket already connected to the peer.</summary>
+    /// <summary>Initializes a new instance of the <see cref="UdpDatagramTransport"/> class over a UDP socket already connected to the peer.</summary>
     /// <param name="socket">The socket.</param>
     /// <param name="ownsSocket">Whether disposing the transport disposes the socket.</param>
     /// <exception cref="ArgumentException">The socket is not a connected datagram socket.</exception>
     public UdpDatagramTransport(Socket socket, bool ownsSocket = true)
     {
         ArgumentNullException.ThrowIfNull(socket);
-        if (socket.SocketType != SocketType.Dgram || !socket.Connected)
+        if (
+            socket is not { SocketType: SocketType.Dgram, Connected: true }
+            || socket.RemoteEndPoint is not IPEndPoint peer
+        )
         {
             throw new ArgumentException(
                 "The socket must be a connected datagram socket.",
@@ -34,7 +40,42 @@ public sealed class UdpDatagramTransport : IMobileDatagramTransport, IDisposable
 
         Socket = socket;
         _ownsSocket = ownsSocket;
+        _connectedTo = peer;
     }
+
+    private UdpDatagramTransport(Socket socket, IPEndPoint remoteEndPoint, bool ownsSocket)
+    {
+        Socket = socket;
+        _ownsSocket = ownsSocket;
+        _peer = remoteEndPoint.Serialize();
+        _lastSender = new SocketAddress(socket.AddressFamily);
+    }
+
+    /// <summary>Gets the socket.</summary>
+    public Socket Socket { get; }
+
+    /// <summary>Gets where datagrams go: the connected peer, or the address the peer was last followed to.</summary>
+    public IPEndPoint RemoteEndPoint =>
+        _connectedTo
+        ?? (
+            Volatile.Read(ref _peer) is { } peer
+                ? (IPEndPoint)new IPEndPoint(IPAddress.Any, 0).Create(peer)
+                : throw new InvalidOperationException("The socket has no peer.")
+        );
+
+    /// <inheritdoc/>
+    /// <remarks>A connected socket hears only its peer, so this is always that peer.</remarks>
+    public EndPoint? LastSender =>
+        _lastSender switch
+        {
+            null => _connectedTo,
+            { Size: > 0 } sender => new IPEndPoint(IPAddress.Any, 0).Create(sender),
+            _ => null,
+        };
+
+    /// <inheritdoc/>
+    public bool LastSenderMoved =>
+        _lastSender is { Size: > 0 } sender && !sender.Equals(Volatile.Read(ref _peer));
 
     /// <summary>
     /// Wraps a bound, unconnected datagram socket that sends to <paramref name="remoteEndPoint"/> until the
@@ -63,23 +104,6 @@ public sealed class UdpDatagramTransport : IMobileDatagramTransport, IDisposable
 
         return new UdpDatagramTransport(socket, remoteEndPoint, ownsSocket);
     }
-
-    private UdpDatagramTransport(Socket socket, IPEndPoint remoteEndPoint, bool ownsSocket)
-    {
-        Socket = socket;
-        _ownsSocket = ownsSocket;
-        _peer = remoteEndPoint.Serialize();
-        _lastSender = new SocketAddress(socket.AddressFamily);
-    }
-
-    /// <summary>The socket.</summary>
-    public Socket Socket { get; }
-
-    /// <summary>Where datagrams go: the connected peer, or the address the peer was last followed to.</summary>
-    public IPEndPoint RemoteEndPoint =>
-        Volatile.Read(ref _peer) is { } peer
-            ? (IPEndPoint)new IPEndPoint(IPAddress.Any, 0).Create(peer)
-            : (IPEndPoint)Socket.RemoteEndPoint!;
 
     /// <summary>
     /// Binds a socket for <paramref name="remoteEndPoint"/> without connecting it, so the connection can
@@ -182,17 +206,6 @@ public sealed class UdpDatagramTransport : IMobileDatagramTransport, IDisposable
             }
         }
     }
-
-    /// <inheritdoc/>
-    /// <remarks>A connected socket hears only its peer, so this is always that peer.</remarks>
-    public EndPoint? LastSender =>
-        _lastSender is { Size: > 0 } sender ? new IPEndPoint(IPAddress.Any, 0).Create(sender)
-        : Volatile.Read(ref _peer) is null ? Socket.RemoteEndPoint
-        : null;
-
-    /// <inheritdoc/>
-    public bool LastSenderMoved =>
-        _lastSender is { Size: > 0 } sender && !sender.Equals(Volatile.Read(ref _peer));
 
     /// <inheritdoc/>
     /// <remarks>A connected socket sends only to its peer, which is where its datagrams come from.</remarks>

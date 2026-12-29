@@ -9,34 +9,34 @@ internal static class DtlsMetrics
 {
     public const string MeterName = "Dtls.Core";
 
-    private static readonly Meter s_meter = new(MeterName);
-
-    private static Histogram<double> HandshakeDuration { get; } =
-        s_meter.CreateHistogram<double>(
-            "dtls.handshake.duration",
-            "s",
-            "How long DTLS handshakes took, by version, role and outcome."
-        );
+    private static readonly Meter _meter = new(MeterName);
 
     public static Counter<long> Retransmissions { get; } =
-        s_meter.CreateCounter<long>(
+        _meter.CreateCounter<long>(
             "dtls.retransmissions",
             "{flight}",
             "Handshake flights sent again."
         );
 
     public static Counter<long> RecordsDropped { get; } =
-        s_meter.CreateCounter<long>(
+        _meter.CreateCounter<long>(
             "dtls.records.dropped",
             "{record}",
             "Records dropped: malformed, replayed, from an unknown epoch or not authentic."
         );
 
     public static Counter<long> ApplicationRecordsDropped { get; } =
-        s_meter.CreateCounter<long>(
+        _meter.CreateCounter<long>(
             "dtls.application_records.dropped",
             "{record}",
             "Application data dropped because a receive queue was full."
+        );
+
+    private static Histogram<double> HandshakeDuration { get; } =
+        _meter.CreateHistogram<double>(
+            "dtls.handshake.duration",
+            "s",
+            "How long DTLS handshakes took, by version, role and outcome."
         );
 
     public static void RecordHandshake(

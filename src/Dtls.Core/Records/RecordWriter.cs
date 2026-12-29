@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Dtls.Core.Records;
 
 // The records this side sends: protected with their epoch's keys, carrying the peer's connection ID once agreed, and
@@ -87,7 +89,10 @@ internal sealed class RecordWriter(int maximumDatagram) : IDisposable
         if (state.IsProtected && payload.Length > PeerLimit(state))
         {
             throw new InvalidOperationException(
-                $"A {payload.Length}-byte record exceeds the peer's {PeerRecordLimit}-byte record size limit."
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"A {payload.Length}-byte record exceeds the peer's {PeerRecordLimit}-byte record size limit."
+                )
             );
         }
 

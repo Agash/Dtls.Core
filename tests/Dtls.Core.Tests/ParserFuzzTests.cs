@@ -1,31 +1,29 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Security.Authentication;
-using System.Security.Cryptography.X509Certificates;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
 
 namespace Dtls.Core.Tests;
 
-/// <summary>
-/// Feeds what a peer or the network sends, mutated, to every parser that reads it: the handshake
-/// message decoders, the record layer, and whole handshakes with datagrams corrupted in flight. Seeds
-/// are a real handshake's own messages, so mutations reach deep into each format. The seed is fixed so a
-/// failure reproduces; DTLS_FUZZ_ITERATIONS raises the count for a soak.
-/// </summary>
+// Feeds what a peer or the network sends, mutated, to every parser that reads it: the handshake
+// message decoders, the record layer, and whole handshakes with datagrams corrupted in flight. Seeds
+// are a real handshake's own messages, so mutations reach deep into each format. The seed is fixed so a
+// failure reproduces; DTLS_FUZZ_ITERATIONS raises the count for a soak, which has no time limit.
 [TestClass]
-public sealed class ParserFuzzTests
+public sealed class ParserFuzzTests(TestContext testContext) : ConnectionTest(testContext)
 {
-    private static readonly int Iterations = int.TryParse(
+    private const int Unlimited = int.MaxValue;
+
+    private static readonly int _iterations = int.TryParse(
         Environment.GetEnvironmentVariable("DTLS_FUZZ_ITERATIONS"),
+        CultureInfo.InvariantCulture,
         out int iterations
     )
         ? iterations
         : 5_000;
-
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-
-    public TestContext TestContext { get; set; } = null!;
 
     // A malformed message is refused with a DtlsException, never anything else.
     [TestMethod]
@@ -84,116 +82,46 @@ public sealed class ParserFuzzTests
         });
     }
 
-    // A handshake whose datagrams are corrupted in flight completes or fails with a DtlsException
-    // (or its timeout), on both sides, and never hangs. Each handshake is bounded on its own, so a
-    // soak's run time grows with its round count.
+    // A handshake whose datagrams are corrupted in flight completes or fails as a handshake or on its time limit, on
+    // both sides, and never hangs.
     [TestMethod]
+    [Timeout(Unlimited, CooperativeCancellation = true)]
     [DataRow(DtlsProtocols.Dtls12)]
     [DataRow(DtlsProtocols.Dtls13)]
     public async Task Handshake_CorruptedDatagrams_CompletesOrFailsCleanly(DtlsProtocols version)
     {
-        int rounds = Math.Max(10, Iterations / 250);
+        int rounds = Math.Max(10, _iterations / 250);
         for (int round = 0; round < rounds; round++)
         {
-            Random random = new(round);
-            object gate = new();
-            byte[] Corrupt(byte[] datagram)
-            {
-                lock (gate)
-                {
-                    return random.Next(4) == 0 ? Mutate(random, datagram, [datagram]) : datagram;
-                }
-            }
-
-            // A corrupted datagram replaces the original: the original is dropped and the mutation
-            // sent past the filter, so it may be longer or shorter.
-            DatagramPair? path = null;
-            bool Pass(DatagramPair.End from, byte[] datagram)
-            {
-                byte[] sent = Corrupt(datagram);
-                if (ReferenceEquals(sent, datagram))
-                {
-                    return true;
-                }
-
-                from.Inject(sent);
-                return false;
-            }
-
-            path = new(
-                toServer: (_, d) => Pass(path!.Client, d),
-                toClient: (_, d) => Pass(path!.Server, d)
-            );
-            await HandshakeAsync(path, version, TimeSpan.FromSeconds(3));
-        }
-    }
-
-    // Both ends of a handshake over a path; any outcome but success or a clean DTLS failure fails.
-    private async Task HandshakeAsync(DatagramPair path, DtlsProtocols version, TimeSpan timeout)
-    {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
-        DtlsClientConnectionOptions client = HandshakeTests.Client(
-            clientCertificate,
-            serverCertificate
-        );
-        DtlsServerConnectionOptions server = HandshakeTests.Server(
-            serverCertificate,
-            clientCertificate,
-            cookieExchange: true
-        );
-        client.EnabledProtocols = server.EnabledProtocols = version;
-        client.HandshakeTimeout = server.HandshakeTimeout = timeout;
-        client.InitialRetransmissionTimeout = server.InitialRetransmissionTimeout =
-            TimeSpan.FromMilliseconds(50);
-        using CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(
-            TestContext.CancellationToken
-        );
-        stop.CancelAfter(timeout * 3);
-        Task<DtlsConnection> accepting = DtlsConnection
-            .AcceptAsync(path.Server, server, stop.Token)
-            .AsTask();
-        Task<DtlsConnection> connecting = DtlsConnection
-            .ConnectAsync(path.Client, client, stop.Token)
-            .AsTask();
-        foreach (Task<DtlsConnection> side in (Task<DtlsConnection>[])[accepting, connecting])
-        {
+            HostilePath path = new(Log);
+            path.ToServer.Rewrite = Corrupting(new Random(round));
+            path.ToClient.Rewrite = Corrupting(new Random(round + rounds));
             try
             {
-                await using DtlsConnection connection = await side.WaitAsync(Timeout);
+                await using ConnectionPair pair = await ConnectAsync(
+                    path.Pair,
+                    version,
+                    static options =>
+                    {
+                        options.HandshakeTimeout = TimeSpan.FromSeconds(3);
+                        options.InitialRetransmissionTimeout = TimeSpan.FromMilliseconds(50);
+                    }
+                );
             }
-            catch (Exception exception)
-                when (exception
-                        is DtlsException
-                            or AuthenticationException
-                            or TimeoutException
-                            or OperationCanceledException
-                )
+            catch (Exception error) when (error is AuthenticationException or TimeoutException)
             {
-                // A corrupted handshake may fail; failing cleanly is the property.
+                Log.AppendLine(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Round {round} failed as it may: {error.Message}"
+                    )
+                );
             }
         }
 
-        stop.Cancel();
-    }
-
-    // The datagrams of one handshake, both directions.
-    private async Task<List<byte[]>> CaptureAsync(DtlsProtocols version)
-    {
-        ConcurrentQueue<byte[]> seen = new();
-        DatagramPair path = new(
-            toServer: (_, d) => Keep(seen, d),
-            toClient: (_, d) => Keep(seen, d)
-        );
-        await HandshakeAsync(path, version, TimeSpan.FromSeconds(10));
-        Assert.IsNotEmpty(seen);
-        return [.. seen];
-    }
-
-    private static bool Keep(ConcurrentQueue<byte[]> seen, byte[] datagram)
-    {
-        seen.Enqueue([.. datagram]);
-        return true;
+        static Func<byte[], byte[]> Corrupting(Random random) =>
+            datagram =>
+                random.Next(4) == 0 ? Mutations.Mutate(random, datagram, [datagram]) : datagram;
     }
 
     // The whole handshake messages in the unencrypted DTLS 1.2 records (epoch 0), by type.
@@ -238,60 +166,40 @@ public sealed class ParserFuzzTests
         return messages;
     }
 
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Any exception is a finding, reported with the input that caused it."
+    )]
     private static void Fuzz(string what, List<byte[]> seeds, Action<byte[]> parse)
     {
         Random random = new(20261002);
-        for (int i = 0; i < Iterations; i++)
+        for (int i = 0; i < _iterations; i++)
         {
-            byte[] seed = seeds[random.Next(seeds.Count)];
-            byte[] input = Mutate(random, seed, seeds);
+            byte[] input = Mutations.Mutate(random, seeds[random.Next(seeds.Count)], seeds);
+            Exception? error = null;
             try
             {
                 parse(input);
             }
-            catch (Exception exception)
+            catch (Exception thrown)
             {
-                Assert.Fail(
-                    $"{what} threw {exception.GetType().Name} on iteration {i}: {Convert.ToHexString(input)}\n{exception}"
-                );
+                error = thrown;
             }
+
+            Assert.IsNull(error, $"{what}, iteration {i}: {Convert.ToHexString(input)}\n{error}");
         }
     }
 
-    // Bit flips, truncations, extensions, splices of another seed, and random bytes.
-    private static byte[] Mutate(Random random, byte[] seed, List<byte[]> seeds)
+    // The datagrams of one handshake, both directions.
+    private async Task<List<byte[]>> CaptureAsync(DtlsProtocols version)
     {
-        byte[] data = [.. seed];
-        switch (random.Next(6))
-        {
-            case 0 when data.Length > 0:
-                for (int n = random.Next(1, 9); n > 0; n--)
-                {
-                    data[random.Next(data.Length)] ^= (byte)(1 << random.Next(8));
-                }
-
-                return data;
-            case 1:
-                return data[..random.Next(data.Length + 1)];
-            case 2:
-                byte[] longer = new byte[data.Length + random.Next(1, 64)];
-                data.CopyTo(longer, 0);
-                random.NextBytes(longer.AsSpan(data.Length));
-                return longer;
-            case 3:
-                byte[] other = seeds[random.Next(seeds.Count)];
-                int cut = random.Next(data.Length + 1);
-                return [.. data.AsSpan(0, cut), .. other.AsSpan(random.Next(other.Length + 1))];
-            case 4 when data.Length > 0:
-                // A length or count field set to an extreme: the first bytes of most fields.
-                int at = random.Next(data.Length);
-                data[at] = random.Next(2) == 0 ? (byte)0xFF : (byte)0x00;
-                return data;
-            default:
-                byte[] noise = new byte[random.Next(0, 256)];
-                random.NextBytes(noise);
-                return noise;
-        }
+        ConcurrentQueue<byte[]> seen = new();
+        HostilePath path = new(Log);
+        path.ToServer.Observe = seen.Enqueue;
+        path.ToClient.Observe = seen.Enqueue;
+        await using ConnectionPair pair = await ConnectAsync(path.Pair, version);
+        return [.. seen];
     }
 
     private struct Discard : IRecordHandler

@@ -20,7 +20,7 @@ internal sealed class Flight
     public void AddMessage(ushort epoch, HandshakeMessage message) =>
         _entries.Add(new Entry(epoch, message));
 
-    public void AddChangeCipherSpec(ushort epoch) => _entries.Add(new Entry(epoch, null));
+    public void AddChangeCipherSpec(ushort epoch) => _entries.Add(new Entry(epoch, message: null));
 
     // Whether the records acknowledged something not acknowledged before.
     public bool Acknowledge(IEnumerable<RecordNumber> records)

@@ -1,27 +1,8 @@
 namespace Dtls.Core;
 
 /// <summary>
-/// An SRTP protection profile negotiated with DTLS-SRTP's <c>use_srtp</c> extension (RFC 5764 §4.1.2,
-/// RFC 7714 §14.2). The values are the IANA code points.
-/// </summary>
-public enum SrtpProtectionProfile : ushort
-{
-    /// <summary><c>SRTP_AES128_CM_HMAC_SHA1_80</c>: AES counter mode with an 80-bit HMAC-SHA1 tag.</summary>
-    Aes128CmHmacSha180 = 0x0001,
-
-    /// <summary><c>SRTP_AES128_CM_HMAC_SHA1_32</c>: AES counter mode with a 32-bit HMAC-SHA1 tag.</summary>
-    Aes128CmHmacSha132 = 0x0002,
-
-    /// <summary><c>SRTP_AEAD_AES_128_GCM</c>.</summary>
-    AeadAes128Gcm = 0x0007,
-
-    /// <summary><c>SRTP_AEAD_AES_256_GCM</c>.</summary>
-    AeadAes256Gcm = 0x0008,
-}
-
-/// <summary>
 /// The SRTP master keys and salts a DTLS-SRTP handshake exports for its negotiated profile (RFC 5764
-/// §4.2), one pair per direction.
+/// section 4.2), one pair per direction.
 /// </summary>
 /// <remarks>These are secrets: keep them only as long as the SRTP session needs them.</remarks>
 /// <param name="Profile">The negotiated protection profile.</param>
@@ -37,7 +18,7 @@ public sealed record SrtpKeyingMaterial(
     ReadOnlyMemory<byte> ServerMasterSalt
 )
 {
-    // The exporter label for DTLS-SRTP (RFC 5764 §4.2).
+    // The exporter label for DTLS-SRTP (RFC 5764 section 4.2).
     internal const string ExporterLabel = "EXTRACTOR-dtls_srtp";
 
     // The master key and salt lengths of a profile (RFC 3711, RFC 7714).

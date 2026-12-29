@@ -1,7 +1,7 @@
 namespace Dtls.Core;
 
 /// <summary>The groups a connection's key exchange runs on.</summary>
-public enum DtlsNamedGroup : ushort
+public enum DtlsNamedGroup
 {
     /// <summary>No group: the handshake has not chosen one.</summary>
     None = 0,

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using Dtls.Core.Handshake;
 using Dtls.Core.Wire;
@@ -52,8 +53,10 @@ internal sealed class ConnectionIds(HandshakeContext context)
     public void Agree(byte[] remote)
     {
         AreAgreed = true;
-        Local = Offered;
-        context.Reader.UseConnectionId(Offered!);
+        // ! IDs are agreed only after this side offered one.
+        byte[] local = Offered!;
+        Local = local;
+        context.Reader.UseConnectionId(local);
         UseRemote(remote);
     }
 
@@ -165,7 +168,10 @@ internal sealed class ConnectionIds(HandshakeContext context)
             throw new DtlsException(
                 DtlsAlert.TooManyCidsRequested,
                 isRemote: false,
-                $"The peer asked for connection IDs {_requests} times."
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The peer asked for connection IDs {_requests} times."
+                )
             );
         }
 

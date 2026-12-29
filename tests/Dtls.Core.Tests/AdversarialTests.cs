@@ -1,8 +1,6 @@
-using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Security.Authentication;
-using System.Security.Cryptography.X509Certificates;
 using Dtls.Core.Handshake;
-using Dtls.Core.Wire;
 
 namespace Dtls.Core.Tests;
 
@@ -10,28 +8,8 @@ namespace Dtls.Core.Tests;
 // datagrams. Every case must end either in a working connection or a defined failure, never in a
 // crash or a silently broken state.
 [TestClass]
-public sealed class AdversarialTests
+public sealed class AdversarialTests(TestContext testContext) : ConnectionTest(testContext)
 {
-    private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan s_retransmission = TimeSpan.FromMilliseconds(100);
-
-    public TestContext TestContext { get; set; } = null!;
-
-    private readonly TestLog _log = new();
-
-    [TestInitialize]
-    public void ClearTrace() => Direction.Trace.Clear();
-
-    [TestCleanup]
-    public void PrintLog()
-    {
-        if (TestContext.CurrentTestOutcome != UnitTestOutcome.Passed)
-        {
-            TestContext.WriteLine(_log.ToString());
-            TestContext.WriteLine(string.Join(Environment.NewLine, Direction.Trace));
-        }
-    }
-
     // RFC 9325 section 3.5 and RFC 5746 section 3.6: a ClientHello without renegotiation_info (or its
     // SCSV) gets a ServerHello without it, and a DTLS 1.2 client refuses a server that does not
     // acknowledge it, before anything else of the handshake is checked.
@@ -39,129 +17,51 @@ public sealed class AdversarialTests
     public async Task RenegotiationInfo_NotAcknowledged_FailsTheDtls12Handshake()
     {
         bool serverHelloWithout = false;
-        Path path = new(
-            transform: datagram =>
-                WithoutClientHelloExtension(datagram, ExtensionType.RenegotiationInfo),
-            observe: datagram =>
-                serverHelloWithout |= IsServerHelloWithout(
+        HostilePath path = new(Log);
+        path.ToServer.Rewrite = static datagram =>
+            HelloDatagram.Rewrite(datagram, static hello =>
+                hello with
+                {
+                    Extensions = Without(hello.Extensions),
+                }
+            );
+        path.ToClient.Observe = datagram =>
+            serverHelloWithout |=
+                HelloDatagram.TryRead(
                     datagram,
-                    ExtensionType.RenegotiationInfo
-                )
+                    HandshakeType.ServerHello,
+                    out ReadOnlySpan<byte> body
+                ) && !ServerHello.Decode(body).Extensions.Contains(ExtensionType.RenegotiationInfo);
+
+        (DtlsException client, _) = await FailAsync(path.Pair, static o =>
+            o.EnabledProtocols = DtlsProtocols.Dtls12
         );
 
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
-        DtlsClientConnectionOptions clientOptions = HandshakeTests.Client(
-            clientCertificate,
-            serverCertificate
-        );
-        DtlsServerConnectionOptions serverOptions = HandshakeTests.Server(
-            serverCertificate,
-            clientCertificate,
-            cookieExchange: true
-        );
-        clientOptions.EnabledProtocols = DtlsProtocols.Dtls12;
-        serverOptions.EnabledProtocols = DtlsProtocols.Dtls12;
-        Task<DtlsConnection> server = DtlsConnection
-            .AcceptAsync(path.Pair.Server, serverOptions, TestContext.CancellationToken)
-            .AsTask();
-
-        AuthenticationException failed = await Assert.ThrowsExactlyAsync<AuthenticationException>(
-            () =>
-                DtlsConnection
-                    .ConnectAsync(path.Pair.Client, clientOptions, TestContext.CancellationToken)
-                    .AsTask()
-                    .WaitAsync(s_timeout, TestContext.CancellationToken)
-        );
-        _ = await Assert.ThrowsExactlyAsync<AuthenticationException>(() =>
-            server.WaitAsync(s_timeout, TestContext.CancellationToken)
-        );
-
-        Assert.Contains("renegotiation_info", failed.Message);
+        Assert.Contains("renegotiation_info", client.Message);
         Assert.IsTrue(
             serverHelloWithout,
             "the server answered no extension the client did not send"
         );
-    }
 
-    // A ClientHello datagram with one extension removed; anything else is returned as it is.
-    private static byte[] WithoutClientHelloExtension(byte[] datagram, ushort type)
-    {
-        if (!TryHandshake(datagram, HandshakeType.ClientHello, out ReadOnlySpan<byte> body))
+        static Extensions Without(Extensions extensions)
         {
-            return datagram;
-        }
+            Extensions kept = new();
+            foreach (
+                ushort type in extensions.Types.Where(static t =>
+                    t != ExtensionType.RenegotiationInfo
+                )
+            )
+            {
+                _ = extensions.TryGet(type, out ReadOnlySpan<byte> data);
+                _ = kept.Add(type, data);
+            }
 
-        ClientHello hello = ClientHello.Decode(body);
-        if (!hello.Extensions.Contains(type))
-        {
-            return datagram;
-        }
-
-        Extensions kept = new();
-        foreach (ushort other in hello.Extensions.Types.Where(t => t != type))
-        {
-            _ = hello.Extensions.TryGet(other, out ReadOnlySpan<byte> data);
-            _ = kept.Add(other, data);
-        }
-
-        WireWriter writer = new();
-        (hello with { Extensions = kept }).Encode(writer);
-        byte[] encoded = writer.Written.ToArray();
-
-        // Record header (13), handshake header (12), the new body; one unfragmented message.
-        byte[] rewritten = new byte[13 + 12 + encoded.Length];
-        datagram.AsSpan(0, 13 + 6).CopyTo(rewritten);
-        BinaryPrimitives.WriteUInt16BigEndian(rewritten.AsSpan(11), (ushort)(12 + encoded.Length));
-        WriteUInt24(rewritten.AsSpan(14), encoded.Length);
-        WriteUInt24(rewritten.AsSpan(13 + 6), 0);
-        WriteUInt24(rewritten.AsSpan(13 + 9), encoded.Length);
-        encoded.CopyTo(rewritten.AsSpan(13 + 12));
-        return rewritten;
-
-        static void WriteUInt24(Span<byte> span, int value)
-        {
-            span[0] = (byte)(value >> 16);
-            span[1] = (byte)(value >> 8);
-            span[2] = (byte)value;
+            return kept;
         }
     }
 
-    private static bool IsServerHelloWithout(byte[] datagram, ushort type) =>
-        TryHandshake(datagram, HandshakeType.ServerHello, out ReadOnlySpan<byte> body)
-        && !ServerHello.Decode(body).Extensions.Contains(type);
-
-    // The datagram's first record, when it is an epoch-0 handshake record holding one whole message of
-    // the given type.
-    private static bool TryHandshake(
-        byte[] datagram,
-        HandshakeType type,
-        out ReadOnlySpan<byte> body
-    )
-    {
-        body = default;
-        if (
-            datagram.Length < 25
-            || datagram[0] != 22
-            || BinaryPrimitives.ReadUInt16BigEndian(datagram.AsSpan(3)) != 0
-            || datagram[13] != (byte)type
-        )
-        {
-            return false;
-        }
-
-        int length = (datagram[14] << 16) | (datagram[15] << 8) | datagram[16];
-        int offset = (datagram[19] << 16) | (datagram[20] << 8) | datagram[21];
-        int fragment = (datagram[22] << 16) | (datagram[23] << 8) | datagram[24];
-        if (offset != 0 || fragment != length || 25 + length > datagram.Length)
-        {
-            return false;
-        }
-
-        body = datagram.AsSpan(25, length);
-        return true;
-    }
-
+    // Every real datagram arrives, followed by mutated copies: flipped bits, truncations, extensions and random bytes,
+    // as an attacker off the path or a duplicating network produces them. None may end the handshake.
     [TestMethod]
     [DataRow(DtlsProtocols.Dtls13, 1)]
     [DataRow(DtlsProtocols.Dtls13, 2)]
@@ -172,19 +72,19 @@ public sealed class AdversarialTests
         int seed
     )
     {
-        // Every real datagram arrives, followed by mutated copies: flipped bits, truncations,
-        // extensions and random bytes, as an attacker off the path or a duplicating network produces
-        // them. None may end the handshake.
-        Random random = new(seed);
-        Path path = new(forge: datagram => Mutations(random, datagram, 3));
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(path, version);
-        await using (client)
-        await using (server)
-        {
-            await TalkAsync(client, server, rounds: 2);
-        }
+        HostilePath path = new(Log);
+        path.ToServer.Forge = Mutating(seed, 3);
+        path.ToClient.Forge = Mutating(seed + 100, 3);
+
+        await using ConnectionPair pair = await ConnectAsync(path, version);
+
+        await TalkAsync(pair);
+        await TalkAsync(pair);
     }
 
+    // A forgery that arrives before the genuine message cannot be told from it: the unencrypted handshake is
+    // authenticated only by the Finished messages. Such a handshake may fail, but only as a handshake failure or a
+    // timeout, never with anything else.
     [TestMethod]
     [DataRow(DtlsProtocols.Dtls13, 7)]
     [DataRow(DtlsProtocols.Dtls13, 8)]
@@ -195,28 +95,21 @@ public sealed class AdversarialTests
         int seed
     )
     {
-        // A forgery that arrives before the genuine message cannot be told from it: the unencrypted
-        // handshake is authenticated only by the Finished messages. Such a handshake may fail, but
-        // only as a handshake failure or a timeout, never with anything else.
-        Random random = new(seed);
-        Path path = new(forge: datagram => Mutations(random, datagram, 2), forgeFirst: true);
+        HostilePath path = new(Log);
+        path.ToServer.Forge = Mutating(seed, 2);
+        path.ToClient.Forge = Mutating(seed + 100, 2);
+        path.ToServer.ForgeriesFirst = true;
+        path.ToClient.ForgeriesFirst = true;
+
         try
         {
-            (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-                path,
-                version,
-                TimeSpan.FromSeconds(3)
+            await using ConnectionPair pair = await ConnectAsync(path, version, static o =>
+                o.HandshakeTimeout = TimeSpan.FromSeconds(3)
             );
-            await client.DisposeAsync();
-            await server.DisposeAsync();
         }
-        catch (Exception error)
-            when (error
-                    is System.Security.Authentication.AuthenticationException
-                        or TimeoutException
-            )
+        catch (Exception error) when (error is AuthenticationException or TimeoutException)
         {
-            // Deliberately swallowed: the defined outcomes of a forged handshake.
+            Log.AppendLine($"The forged handshake failed as it may: {error.Message}");
         }
     }
 
@@ -228,32 +121,26 @@ public sealed class AdversarialTests
         int seed
     )
     {
+        ConcurrentQueue<byte[]> seen = new();
+        HostilePath path = new(Log);
+        path.ToServer.Observe = seen.Enqueue;
+        path.ToClient.Observe = seen.Enqueue;
+        await using ConnectionPair pair = await ConnectAsync(path, version);
+        byte[][] samples = [.. seen];
+
         Random random = new(seed);
-        List<byte[]> seen = [];
-        Path path = new(observe: seen.Add);
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(path, version);
-        await using (client)
-        await using (server)
+        for (int i = 0; i < 2000; i++)
         {
-            byte[][] samples;
-            lock (seen)
-            {
-                samples = [.. seen];
-            }
-
-            for (int i = 0; i < 2000; i++)
-            {
-                byte[] forged =
-                    random.Next(4) == 0
-                        ? RandomBytes(random, random.Next(1, 300))
-                        : Mutations(random, samples[random.Next(samples.Length)], 1)[0];
-                (i % 2 == 0 ? path.ToServer : path.ToClient).Inject(forged);
-            }
-
-            await TalkAsync(client, server, rounds: 3);
+            byte[] forged = Mutations.Mutate(random, samples[random.Next(samples.Length)], samples);
+            (i % 2 == 0 ? path.ToServer : path.ToClient).Deliver(forged);
         }
+
+        await TalkAsync(pair);
+        await TalkAsync(pair);
     }
 
+    // A blind attacker's single datagram: were unprotected records replay-checked, its sequence number would make every
+    // genuine record after it look old.
     [TestMethod]
     [DataRow(DtlsProtocols.Dtls12)]
     [DataRow(DtlsProtocols.Dtls13)]
@@ -261,22 +148,14 @@ public sealed class AdversarialTests
         DtlsProtocols version
     )
     {
-        // A blind attacker's single datagram: were unprotected records replay-checked, its sequence
-        // number would make every genuine record after it look old.
-        Path path = new();
-        path.ToServer.Inject([22, 0xFE, 0xFD, 0, 0, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 1, 0]);
-        path.ToClient.Inject([22, 0xFE, 0xFD, 0, 0, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 1, 0]);
+        byte[] forged = [22, 0xFE, 0xFD, 0, 0, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 1, 0];
+        HostilePath path = new(Log);
+        path.ToServer.Deliver(forged);
+        path.ToClient.Deliver(forged);
 
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            path,
-            version,
-            TimeSpan.FromSeconds(10)
-        );
-        await using (client)
-        await using (server)
-        {
-            await TalkAsync(client, server, rounds: 1);
-        }
+        await using ConnectionPair pair = await ConnectAsync(path, version);
+
+        await TalkAsync(pair);
     }
 
     // RFC 9147 section 7.1: a flight that arrives with a gap is acknowledged at once, so the peer resends
@@ -285,329 +164,40 @@ public sealed class AdversarialTests
     [TestMethod]
     public async Task Dtls13_FlightWithAGap_IsAcknowledgedAtOnce()
     {
-        Path path = new();
+        HostilePath path = new(Log);
+
         // A datagram that holds only DTLS 1.3 ciphertext: unified headers, 001xxxxx (RFC 9147 section 4).
         path.ToClient.DropFirst(static datagram =>
             datagram.Length > 0 && (datagram[0] & 0xE0) == 0x20
         );
 
-        (DtlsConnection client, DtlsConnection server) = await ConnectAsync(
-            path,
-            DtlsProtocols.Dtls13,
-            maximumDatagram: 256
+        await using ConnectionPair pair = await ConnectAsync(path, DtlsProtocols.Dtls13, static o =>
+            o.MaximumDatagramSize = 256
         );
-        await using (client)
-        await using (server)
-        {
-            StringAssert.Contains(_log.ToString(), "arrived out of order");
-            await TalkAsync(client, server, rounds: 1);
-        }
+
+        Assert.Contains("arrived out of order", Log.ToString());
+        await TalkAsync(pair);
     }
 
-    private async Task<(DtlsConnection Client, DtlsConnection Server)> ConnectAsync(
-        Path path,
+    // Forges mutated copies of each datagram, the same ones for the same seed.
+    private static Func<byte[], byte[][]> Mutating(int seed, int count)
+    {
+        Random random = new(seed);
+        return datagram =>
+            [
+                .. Enumerable
+                    .Range(0, count)
+                    .Select(_ => Mutations.Mutate(random, datagram, [datagram])),
+            ];
+    }
+
+    private Task<ConnectionPair> ConnectAsync(
+        HostilePath path,
         DtlsProtocols version,
-        TimeSpan? handshakeTimeout = null,
-        int? maximumDatagram = null
-    )
-    {
-        using X509Certificate2 clientCertificate = DtlsCertificates.CreateSelfSigned();
-        using X509Certificate2 serverCertificate = DtlsCertificates.CreateSelfSigned();
-        DtlsClientConnectionOptions clientOptions = HandshakeTests.Client(
-            clientCertificate,
-            serverCertificate
-        );
-        DtlsServerConnectionOptions serverOptions = HandshakeTests.Server(
-            serverCertificate,
-            clientCertificate,
-            cookieExchange: true
-        );
-        clientOptions.LoggerFactory = _log;
-        serverOptions.LoggerFactory = _log;
-        clientOptions.EnabledProtocols = version;
-        serverOptions.EnabledProtocols = version;
-        clientOptions.InitialRetransmissionTimeout = s_retransmission;
-        serverOptions.InitialRetransmissionTimeout = s_retransmission;
-        clientOptions.HandshakeTimeout = handshakeTimeout ?? clientOptions.HandshakeTimeout;
-        serverOptions.HandshakeTimeout = handshakeTimeout ?? serverOptions.HandshakeTimeout;
-        clientOptions.MaximumDatagramSize = maximumDatagram ?? clientOptions.MaximumDatagramSize;
-        serverOptions.MaximumDatagramSize = maximumDatagram ?? serverOptions.MaximumDatagramSize;
-        Task<DtlsConnection> server = DtlsConnection
-            .AcceptAsync(path.Pair.Server, serverOptions, TestContext.CancellationToken)
-            .AsTask();
-        Task<DtlsConnection> client = DtlsConnection
-            .ConnectAsync(path.Pair.Client, clientOptions, TestContext.CancellationToken)
-            .AsTask();
-        await Task.WhenAll(server, client).WaitAsync(s_timeout, TestContext.CancellationToken);
-        Assert.AreEqual(version, (await client).NegotiatedProtocol);
-        return (await client, await server);
-    }
-
-    private async Task TalkAsync(DtlsConnection client, DtlsConnection server, int rounds)
-    {
-        byte[] buffer = new byte[4096];
-        for (int i = 0; i < rounds; i++)
+        Action<DtlsConnectionOptions>? both = null
+    ) => ConnectAsync(path.Pair, version, options =>
         {
-            foreach (
-                (DtlsConnection from, DtlsConnection to) in (ReadOnlySpan<(
-                    DtlsConnection,
-                    DtlsConnection
-                )>)
-                    [(client, server), (server, client)]
-            )
-            {
-                byte[] message = RandomBytes(Random.Shared, 200);
-                await from.SendAsync(message, TestContext.CancellationToken);
-                int length = await to.ReceiveAsync(buffer, TestContext.CancellationToken)
-                    .AsTask()
-                    .WaitAsync(s_timeout, TestContext.CancellationToken);
-                CollectionAssert.AreEqual(message, buffer[..length]);
-            }
-        }
-    }
-
-    private static byte[][] Mutations(Random random, byte[] datagram, int count)
-    {
-        byte[][] mutations = new byte[count][];
-        for (int i = 0; i < count; i++)
-        {
-            byte[] copy = [.. datagram];
-            switch (random.Next(4))
-            {
-                case 0 when copy.Length > 0:
-                    copy[random.Next(copy.Length)] ^= (byte)(1 << random.Next(8));
-                    break;
-                case 1 when copy.Length > 1:
-                    copy = copy[..random.Next(1, copy.Length)];
-                    break;
-                case 2:
-                    copy = [.. copy, .. RandomBytes(random, random.Next(1, 40))];
-                    break;
-                default:
-                    for (int j = 0; j < 4 && copy.Length > 0; j++)
-                    {
-                        copy[random.Next(copy.Length)] = (byte)random.Next(256);
-                    }
-
-                    break;
-            }
-
-            mutations[i] = copy;
-        }
-
-        return mutations;
-    }
-
-    private static byte[] RandomBytes(Random random, int length)
-    {
-        byte[] bytes = new byte[length];
-        random.NextBytes(bytes);
-        return bytes;
-    }
-
-    // An in-memory path whose directions can drop, hold, forge and inject datagrams.
-    private sealed class Path
-    {
-        public Path(
-            Func<byte[], byte[][]>? forge = null,
-            Action<byte[]>? observe = null,
-            bool forgeFirst = false,
-            Func<byte[], byte[]>? transform = null
-        )
-        {
-            ToServer = new Direction(forge, observe, forgeFirst, transform);
-            ToClient = new Direction(forge, observe, forgeFirst, transform);
-            ToServer.Name = "C->S";
-            ToClient.Name = "S->C";
-            Pair = new DatagramPair(toServer: ToServer.Filter, toClient: ToClient.Filter);
-            ToServer.Deliver = Pair.Client.Inject;
-            ToClient.Deliver = Pair.Server.Inject;
-        }
-
-        public DatagramPair Pair { get; }
-
-        public Direction ToServer { get; }
-
-        public Direction ToClient { get; }
-    }
-
-    private sealed class Direction(
-        Func<byte[], byte[][]>? forge,
-        Action<byte[]>? observe,
-        bool forgeFirst,
-        Func<byte[], byte[]>? transform
-    )
-    {
-        private static readonly Lock s_forging = new();
-        private readonly Lock _lock = new();
-        private int _drop;
-        private Func<byte[], bool>? _dropFirst;
-        private Func<byte[], bool>? _dropAll;
-        private bool _hold;
-        private byte[]? _held;
-
-        public Action<byte[]> Deliver { get; set; } = static _ => { };
-
-        public void DropNext(int count)
-        {
-            lock (_lock)
-            {
-                _drop = count;
-            }
-        }
-
-        // Drops the first datagram that matches, once.
-        public void DropFirst(Func<byte[], bool> match)
-        {
-            lock (_lock)
-            {
-                _dropFirst = match;
-            }
-        }
-
-        // Drops every datagram that matches, from now on.
-        public void DropAll(Func<byte[], bool> match)
-        {
-            lock (_lock)
-            {
-                _dropAll = match;
-            }
-        }
-
-        public void HoldNext()
-        {
-            lock (_lock)
-            {
-                _hold = true;
-            }
-        }
-
-        public void Release()
-        {
-            byte[]? held;
-            lock (_lock)
-            {
-                held = _held;
-                _held = null;
-            }
-
-            if (held is not null)
-            {
-                Deliver(held);
-            }
-        }
-
-        public void Inject(byte[] datagram) => Deliver(datagram);
-
-        public bool Filter(int index, byte[] datagram)
-        {
-            // A rewritten datagram goes in place of the original, as an active attacker's would.
-            if (
-                transform?.Invoke(datagram) is { } rewritten
-                && !ReferenceEquals(rewritten, datagram)
-            )
-            {
-                Deliver(rewritten);
-                return false;
-            }
-
-            if (observe is not null)
-            {
-                lock (_lock)
-                {
-                    observe(datagram);
-                }
-            }
-
-            lock (_lock)
-            {
-                if (_drop > 0)
-                {
-                    _drop--;
-                    return false;
-                }
-
-                if (_dropFirst is { } match && match(datagram))
-                {
-                    _dropFirst = null;
-                    return false;
-                }
-
-                if (_dropAll is { } always && always(datagram))
-                {
-                    return false;
-                }
-
-                if (_hold)
-                {
-                    _hold = false;
-                    _held = datagram;
-                    return false;
-                }
-            }
-
-            byte[][] forgeries = [];
-            if (forge is not null)
-            {
-                // The forger's Random is not thread-safe, and both sides send at once.
-                lock (s_forging)
-                {
-                    forgeries = forge(datagram);
-                }
-            }
-
-            if (forgeries.Length == 0 || forgeFirst)
-            {
-                foreach (byte[] forged in forgeries)
-                {
-                    Deliver(forged);
-                }
-
-                return true;
-            }
-
-            Trace.Enqueue($"{Name} genuine {Describe(datagram)}");
-            Deliver(datagram);
-            foreach (byte[] forged in forgeries)
-            {
-                Trace.Enqueue($"{Name}  forged {Describe(forged)}");
-                Deliver(forged);
-            }
-
-            return false;
-        }
-
-        public static System.Collections.Concurrent.ConcurrentQueue<string> Trace { get; } = new();
-
-        public string Name { get; set; } = "";
-
-        private static string Describe(byte[] d)
-        {
-            System.Text.StringBuilder s = new($"len={d.Length}");
-            int at = 0;
-            while (at + 13 <= d.Length && (d[at] & 0xE0) != 0x20)
-            {
-                int length = (d[at + 11] << 8) | d[at + 12];
-                _ = s.Append(
-                    $" [t={d[at]} e={(d[at + 3] << 8) | d[at + 4]} s={d[at + 10]} n={length}"
-                );
-                if (d[at] == 22 && at + 25 <= d.Length)
-                {
-                    _ = s.Append(
-                        $" hs={d[at + 13]} len={(d[at + 14] << 16) | (d[at + 15] << 8) | d[at + 16]} seq={(d[at + 17] << 8) | d[at + 18]} off={(d[at + 19] << 16) | (d[at + 20] << 8) | d[at + 21]} cnt={(d[at + 22] << 16) | (d[at + 23] << 8) | d[at + 24]}"
-                    );
-                }
-
-                _ = s.Append(']');
-                at += 13 + length;
-            }
-
-            if (at < d.Length)
-            {
-                _ = s.Append($" [rest {d.Length - at} first={d[at]:X2}]");
-            }
-
-            return s.ToString();
-        }
-    }
+            options.InitialRetransmissionTimeout = TimeSpan.FromMilliseconds(100);
+            both?.Invoke(options);
+        });
 }

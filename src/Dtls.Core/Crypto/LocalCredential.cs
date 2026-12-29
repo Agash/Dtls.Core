@@ -68,13 +68,13 @@ internal sealed class LocalCredential : IDisposable
         ECDsa? ecdsa = leaf.GetECDsaPrivateKey();
         if (ecdsa is { KeySize: 256 or 384 })
         {
-            return new LocalCredential(chain, ecdsa, null);
+            return new LocalCredential(chain, ecdsa, rsa: null);
         }
 
         ecdsa?.Dispose();
         RSA? rsa = leaf.GetRSAPrivateKey();
         return rsa is not null
-            ? new LocalCredential(chain, null, rsa)
+            ? new LocalCredential(chain, ecdsa: null, rsa)
             : throw new ArgumentException(
                 "The certificate has no ECDSA P-256, ECDSA P-384 or RSA private key.",
                 nameof(leaf)

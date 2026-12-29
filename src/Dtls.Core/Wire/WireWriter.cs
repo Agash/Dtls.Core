@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 
 namespace Dtls.Core.Wire;
 
@@ -7,11 +8,10 @@ namespace Dtls.Core.Wire;
 internal sealed class WireWriter(int capacity = 256)
 {
     private byte[] _buffer = new byte[Math.Max(capacity, 16)];
-    private int _length;
 
-    public int Length => _length;
+    public int Length { get; private set; }
 
-    public ReadOnlySpan<byte> Written => _buffer.AsSpan(0, _length);
+    public ReadOnlySpan<byte> Written => _buffer.AsSpan(0, Length);
 
     public void WriteUInt8(byte value) => Grow(1)[0] = value;
 
@@ -81,24 +81,24 @@ internal sealed class WireWriter(int capacity = 256)
 
     public byte[] ToArray() => Written.ToArray();
 
-    public void Clear() => _length = 0;
+    public void Clear() => Length = 0;
 
     private Vector Begin(int prefix)
     {
-        int at = _length;
+        int at = Length;
         _ = Grow(prefix);
         return new Vector(this, at, prefix);
     }
 
     private Span<byte> Grow(int count)
     {
-        if (_length + count > _buffer.Length)
+        if (Length + count > _buffer.Length)
         {
-            Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, _length + count));
+            Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, Length + count));
         }
 
-        Span<byte> span = _buffer.AsSpan(_length, count);
-        _length += count;
+        Span<byte> span = _buffer.AsSpan(Length, count);
+        Length += count;
         return span;
     }
 
@@ -107,12 +107,15 @@ internal sealed class WireWriter(int capacity = 256)
     {
         public void End()
         {
-            int length = writer._length - at - prefix;
+            int length = writer.Length - at - prefix;
             int maximum = (1 << (8 * prefix)) - 1;
             if (length > maximum)
             {
                 throw new InvalidOperationException(
-                    $"A vector of {length} bytes does not fit a {prefix}-byte length."
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"A vector of {length} bytes does not fit a {prefix}-byte length."
+                    )
                 );
             }
 

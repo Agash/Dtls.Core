@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 
 namespace Dtls.Core.Records;
 
@@ -27,7 +28,10 @@ internal sealed class DatagramBuilder(int maximumSize) : IDisposable
         if (size > MaximumSize)
         {
             throw new InvalidOperationException(
-                $"A {size}-byte record does not fit the {MaximumSize}-byte datagram limit."
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"A {size}-byte record does not fit the {MaximumSize}-byte datagram limit."
+                )
             );
         }
 

@@ -10,13 +10,12 @@ namespace Dtls.Core.Protocol;
 // first is acknowledged, and what comes up after the handshake waits for the flight before it.
 internal sealed class FlightSender(RecordWriter records, ProtocolSettings settings, ILogger logger)
 {
-    private static readonly TimeSpan s_maximumTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan _maximumTimeout = TimeSpan.FromSeconds(60);
 
     private readonly WireWriter _scratch = new(512);
     private readonly Queue<(Func<Flight> Build, Action? Acknowledged)> _waiting = [];
     private Flight? _last;
     private Action? _acknowledged;
-    private long _resendAt = long.MaxValue;
 
     // The message_seq of the next handshake message.
     public ushort NextSequence { get; set; }
@@ -27,9 +26,9 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
     public long Retransmissions { get; private set; }
 
     // When the flight that is out is sent again; long.MaxValue when none is.
-    public long Deadline => _resendAt;
+    public long Deadline { get; private set; } = long.MaxValue;
 
-    private bool IsWaiting => _resendAt != long.MaxValue;
+    private bool IsWaiting => Deadline != long.MaxValue;
 
     public HandshakeMessage Message(HandshakeType type, Action<WireWriter> encode)
     {
@@ -62,7 +61,7 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
         _acknowledged = null;
         flight.Transmit(records, _scratch);
         Timeout = settings.InitialRetransmissionTimeout;
-        _resendAt = expectsAnswer ? In(Timeout) : long.MaxValue;
+        Deadline = expectsAnswer ? In(Timeout) : long.MaxValue;
     }
 
     // Sends a message without keeping it, as a server does before a client has proven its address.
@@ -93,7 +92,7 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
     }
 
     // The peer's next flight answers this one (RFC 9147 section 7.1).
-    public void Answered() => _resendAt = long.MaxValue;
+    public void Answered() => Deadline = long.MaxValue;
 
     // The peer acknowledged records (RFC 9147 section 7.2): what they carried is not sent again, and what is still
     // missing goes at once.
@@ -107,7 +106,7 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
         if (!flight.IsAcknowledged)
         {
             Resend();
-            _resendAt = In(Timeout);
+            Deadline = In(Timeout);
             return;
         }
 
@@ -133,16 +132,16 @@ internal sealed class FlightSender(RecordWriter records, ProtocolSettings settin
 
     public void OnTimer(long now)
     {
-        if (now < _resendAt)
+        if (now < Deadline)
         {
             return;
         }
 
         // RFC 6347 section 4.2.4.1: the timer doubles on each retransmission, up to 60 seconds.
-        Timeout = TimeSpan.FromTicks(Math.Min(Timeout.Ticks * 2, s_maximumTimeout.Ticks));
+        Timeout = TimeSpan.FromTicks(Math.Min(Timeout.Ticks * 2, _maximumTimeout.Ticks));
         logger.Retransmitting(Timeout);
         Resend();
-        _resendAt = In(Timeout);
+        Deadline = In(Timeout);
     }
 
     private void SendWaiting()

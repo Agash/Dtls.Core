@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Dtls.Core.Crypto;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
@@ -29,7 +30,7 @@ internal sealed class ClientHandshake12 : Handshake12
                 Step = HandshakeStep.ServerCertificate;
                 break;
             case (HandshakeStep.ServerCertificate, HandshakeType.Certificate):
-                CertificateMessage certificate = CertificateMessage.Decode(message.Body);
+                var certificate = CertificateMessage.Decode(message.Body);
                 if (certificate.Chain.IsEmpty)
                 {
                     throw DtlsException.HandshakeFailure("the server sent no certificate");
@@ -199,6 +200,7 @@ internal sealed class ClientHandshake12 : Handshake12
             .. Context.ServerRandom,
             .. exchange.SignedParameters(),
         ];
+        // ! The certificate came before the key exchange.
         if (
             !Signatures.Verify(
                 Negotiated.RemoteCertificate!,
@@ -219,6 +221,11 @@ internal sealed class ClientHandshake12 : Handshake12
 
     // Flight 5: the client's certificate when asked for, its key share, the proof it holds the certificate's key, and
     // its Finished under the new keys.
+    [SuppressMessage(
+        "Reliability",
+        "CA2000:Dispose objects before losing scope",
+        Justification = "The record layer owns the ciphers installed in it."
+    )]
     private void SendKeyExchangeFlight()
     {
         Flight flight = new();
@@ -245,6 +252,7 @@ internal sealed class ClientHandshake12 : Handshake12
             );
         }
 
+        // ! The server's key exchange came before.
         Add(
             flight,
             Context.Flights.Message(
@@ -255,6 +263,7 @@ internal sealed class ClientHandshake12 : Handshake12
         Context.Writer.Install(DeriveKeys(_premasterSecret));
         if (credential is not null)
         {
+            // ! There is a credential to send only for a request.
             SignatureScheme scheme = Signatures.Choose(
                 credential,
                 _certificateRequest!.SignatureSchemes

@@ -1,14 +1,17 @@
-using System.Collections.Immutable;
-using Dtls.Core.Records;
 using Dtls.Core.Wire;
 
 namespace Dtls.Core.Handshake;
 
-// The handshake messages DTLS 1.3 adds or reshapes (RFC 8446 §4, RFC 9147 §5 and §7). ClientHello,
+// The handshake messages DTLS 1.3 adds or reshapes (RFC 9846 section 4, RFC 9147 section 5 and section 7). ClientHello,
 // ServerHello and CertificateVerify keep their DTLS 1.2 encodings.
 internal static class Messages13
 {
-    // A ServerHello with this random is a HelloRetryRequest (RFC 8446 §4.1.3): SHA-256("HelloRetryRequest").
+    // The prefix of the content CertificateVerify signs (RFC 9846 section 4.5.2): 64 spaces.
+    public const int SignaturePadding = 64;
+    public const string ServerSignatureContext = "TLS 1.3, server CertificateVerify";
+    public const string ClientSignatureContext = "TLS 1.3, client CertificateVerify";
+
+    // A ServerHello with this random is a HelloRetryRequest (RFC 9846 section 4.2.3): SHA-256("HelloRetryRequest").
     public static ReadOnlySpan<byte> HelloRetryRequestRandom =>
         [
             0xCF,
@@ -46,14 +49,9 @@ internal static class Messages13
         ];
 
     // The last 8 bytes of a DTLS 1.2 ServerHello's random from a server that also speaks DTLS 1.3
-    // (RFC 8446 §4.1.3): "DOWNGRD" and 1. A client that offered 1.3 and sees it aborts.
+    // (RFC 9846 section 4.2.3): "DOWNGRD" and 1. A client that offered 1.3 and sees it aborts.
     public static ReadOnlySpan<byte> DowngradeSentinel =>
         [0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x01];
-
-    // The prefix of the content CertificateVerify signs (RFC 8446 §4.4.3): 64 spaces.
-    public const int SignaturePadding = 64;
-    public const string ServerSignatureContext = "TLS 1.3, server CertificateVerify";
-    public const string ClientSignatureContext = "TLS 1.3, client CertificateVerify";
 
     // supported_versions in a ClientHello: the versions, most preferred first.
     public static byte[] SupportedVersions(IEnumerable<ushort> versions)
@@ -126,7 +124,7 @@ internal static class Messages13
         List<(DtlsNamedGroup, byte[])> shares = [];
         while (!list.IsEmpty)
         {
-            DtlsNamedGroup group = (DtlsNamedGroup)list.ReadUInt16();
+            var group = (DtlsNamedGroup)list.ReadUInt16();
             byte[] key = list.ReadVector16().ToArray();
             if (shares.Exists(s => s.Item1 == group))
             {
@@ -153,7 +151,7 @@ internal static class Messages13
     public static (DtlsNamedGroup Group, byte[] Key) ReadServerKeyShare(ReadOnlySpan<byte> data)
     {
         WireReader reader = new(data);
-        DtlsNamedGroup group = (DtlsNamedGroup)reader.ReadUInt16();
+        var group = (DtlsNamedGroup)reader.ReadUInt16();
         byte[] key = reader.ReadVector16().ToArray();
         reader.ExpectEnd();
         return (group, key);
@@ -166,7 +164,7 @@ internal static class Messages13
     public static DtlsNamedGroup ReadSelectedGroup(ReadOnlySpan<byte> data)
     {
         WireReader reader = new(data);
-        DtlsNamedGroup group = (DtlsNamedGroup)reader.ReadUInt16();
+        var group = (DtlsNamedGroup)reader.ReadUInt16();
         reader.ExpectEnd();
         return group;
     }
@@ -196,145 +194,5 @@ internal static class Messages13
         _ = System.Text.Encoding.ASCII.GetBytes(context, content.AsSpan(SignaturePadding));
         transcriptHash.CopyTo(content.AsSpan(SignaturePadding + context.Length + 1));
         return content;
-    }
-}
-
-// EncryptedExtensions: the server's extensions that need no key exchange (RFC 8446 §4.3.1).
-internal sealed record EncryptedExtensions(Extensions Extensions)
-{
-    public void Encode(WireWriter writer)
-    {
-        if (Extensions.Types.Any())
-        {
-            Extensions.Encode(writer);
-        }
-        else
-        {
-            writer.WriteUInt16(0);
-        }
-    }
-
-    public static EncryptedExtensions Decode(ReadOnlySpan<byte> body)
-    {
-        WireReader reader = new(body);
-        Extensions extensions = Extensions.Decode(ref reader);
-        reader.ExpectEnd();
-        return new EncryptedExtensions(extensions);
-    }
-}
-
-// CertificateRequest in TLS 1.3 (RFC 8446 §4.3.2): a context and extensions, signature_algorithms among
-// them.
-internal sealed record CertificateRequest13(byte[] Context, Extensions Extensions)
-{
-    public void Encode(WireWriter writer)
-    {
-        writer.WriteVector8(Context);
-        Extensions.Encode(writer);
-    }
-
-    public static CertificateRequest13 Decode(ReadOnlySpan<byte> body)
-    {
-        WireReader reader = new(body);
-        byte[] context = reader.ReadVector8().ToArray();
-        Extensions extensions = Extensions.Decode(ref reader);
-        reader.ExpectEnd();
-        return new CertificateRequest13(context, extensions);
-    }
-}
-
-// Certificate in TLS 1.3 (RFC 8446 §4.4.2): a request context and entries of a certificate with its
-// own extensions (none are sent; those received are not used).
-internal sealed record Certificate13(byte[] Context, ImmutableArray<byte[]> Chain)
-{
-    private const int MaximumCertificates = 10;
-
-    public void Encode(WireWriter writer)
-    {
-        writer.WriteVector8(Context);
-        WireWriter.Vector list = writer.BeginVector24();
-        foreach (byte[] certificate in Chain)
-        {
-            writer.WriteVector24(certificate);
-            writer.WriteUInt16(0);
-        }
-
-        list.End();
-    }
-
-    public static Certificate13 Decode(ReadOnlySpan<byte> body)
-    {
-        WireReader reader = new(body);
-        byte[] context = reader.ReadVector8().ToArray();
-        WireReader list = new(reader.ReadVector24());
-        reader.ExpectEnd();
-        ImmutableArray<byte[]>.Builder chain = ImmutableArray.CreateBuilder<byte[]>();
-        while (!list.IsEmpty)
-        {
-            if (chain.Count == MaximumCertificates)
-            {
-                throw DtlsException.BadCertificate(
-                    $"the chain is longer than {MaximumCertificates} certificates"
-                );
-            }
-
-            ReadOnlySpan<byte> certificate = list.ReadVector24();
-            if (certificate.Length == 0)
-            {
-                throw DtlsException.Decode("an empty certificate");
-            }
-
-            _ = list.ReadVector16();
-            chain.Add(certificate.ToArray());
-        }
-
-        return new Certificate13(context, chain.ToImmutable());
-    }
-}
-
-// The record numbers an ACK acknowledges (RFC 9147 §7): epoch and sequence number, 64 bits each.
-internal static class AckMessage
-{
-    public const int EntrySize = 16;
-
-    public static byte[] Encode(IReadOnlyList<RecordNumber> records)
-    {
-        WireWriter writer = new(2 + (EntrySize * records.Count));
-        WireWriter.Vector list = writer.BeginVector16();
-        foreach (RecordNumber record in records.Order())
-        {
-            writer.WriteUInt32(0);
-            writer.WriteUInt32(record.Epoch);
-            writer.WriteUInt32((uint)(record.Sequence >> 32));
-            writer.WriteUInt32((uint)record.Sequence);
-        }
-
-        list.End();
-        return writer.ToArray();
-    }
-
-    public static List<RecordNumber> Decode(ReadOnlySpan<byte> payload)
-    {
-        WireReader reader = new(payload);
-        ReadOnlySpan<byte> bytes = reader.ReadVector16();
-        reader.ExpectEnd();
-        if (bytes.Length % EntrySize != 0)
-        {
-            throw DtlsException.Decode("an ACK's record numbers");
-        }
-
-        List<RecordNumber> records = [];
-        WireReader list = new(bytes);
-        while (!list.IsEmpty)
-        {
-            ulong epoch = ((ulong)list.ReadUInt32() << 32) | list.ReadUInt32();
-            ulong sequence = ((ulong)list.ReadUInt32() << 32) | list.ReadUInt32();
-            if (epoch <= ushort.MaxValue)
-            {
-                records.Add(new RecordNumber((ushort)epoch, sequence));
-            }
-        }
-
-        return records;
     }
 }

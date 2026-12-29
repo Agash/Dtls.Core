@@ -20,7 +20,7 @@ public sealed class PrfTests
 
         Prf.Compute(HashAlgorithmName.SHA256, secret, "test label", seed, output);
 
-        CollectionAssert.AreEqual(expected, output);
+        Assert.AreSequenceEqual(expected, output);
     }
 
     [TestMethod]
@@ -35,7 +35,7 @@ public sealed class PrfTests
         Prf.Compute(HashAlgorithmName.SHA384, secret, "key expansion", first, second, a);
         Prf.Compute(HashAlgorithmName.SHA384, secret, "key expansion", [.. first, .. second], b);
 
-        CollectionAssert.AreEqual(a, b);
-        CollectionAssert.AreNotEqual(new byte[77], a);
+        Assert.AreSequenceEqual(a, b);
+        Assert.AreNotSequenceEqual(new byte[77], a);
     }
 }

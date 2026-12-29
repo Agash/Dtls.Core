@@ -10,7 +10,7 @@ internal sealed class RecordReader : IDisposable
 {
     private const ushort LastHandshakeEpoch = 3;
 
-    private readonly List<ReadEpoch> _epochs = [new(0, null, null)];
+    private readonly List<ReadEpoch> _epochs = [new(0, cipher: null, cipher13: null)];
 
     // Every connection ID given to the peer and still accepted. They share one length, which is how a record's is
     // delimited (RFC 9147 section 9).
@@ -47,7 +47,7 @@ internal sealed class RecordReader : IDisposable
     // DTLS 1.2: the next epoch's keys.
     public void Install(RecordCipher cipher)
     {
-        _epochs.Add(new ReadEpoch(RecordWriter.NextEpoch(Epoch), cipher, null));
+        _epochs.Add(new ReadEpoch(RecordWriter.NextEpoch(Epoch), cipher, cipher13: null));
         if (_epochs.Count > 2)
         {
             Remove(0);
@@ -57,7 +57,7 @@ internal sealed class RecordReader : IDisposable
     // DTLS 1.3: an epoch's keys.
     public void Install(ushort epoch, RecordCipher13 cipher)
     {
-        _epochs.Add(new ReadEpoch(epoch, null, cipher));
+        _epochs.Add(new ReadEpoch(epoch, cipher: null, cipher));
         for (int i = _epochs.Count - 1; i >= 0; i--)
         {
             if (_epochs[i].Epoch > LastHandshakeEpoch && _epochs[i].Epoch + 2 <= epoch)
@@ -89,11 +89,12 @@ internal sealed class RecordReader : IDisposable
         int at = 0;
         while (at < datagram.Length)
         {
-            int next =
-                UnifiedHeader.Starts(datagram[at]) ? ReadUnified(datagram, at, ref handler)
-                : (ContentType)datagram[at] == ContentType.Tls12Cid
-                    ? ReadWithConnectionId(datagram, at, ref handler)
-                : ReadPlainHeader(datagram, at, ref handler);
+            int next = (ContentType)datagram[at] switch
+            {
+                _ when UnifiedHeader.Starts(datagram[at]) => ReadUnified(datagram, at, ref handler),
+                ContentType.Tls12Cid => ReadWithConnectionId(datagram, at, ref handler),
+                _ => ReadPlainHeader(datagram, at, ref handler),
+            };
             if (next < 0)
             {
                 // Nothing after a record that cannot be delimited can be found.

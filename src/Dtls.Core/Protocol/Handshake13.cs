@@ -43,6 +43,15 @@ internal abstract class Handshake13 : HandshakeFlow
         }
     }
 
+    protected static ImmutableArray<SignatureScheme> SignatureSchemes(Extensions extensions) =>
+        extensions.TryGet(ExtensionType.SignatureAlgorithms, out ReadOnlySpan<byte> schemes)
+            ? [.. HelloExtensions.ReadSignatureAlgorithms(schemes)]
+            : throw new DtlsException(
+                DtlsAlert.MissingExtension,
+                isRemote: false,
+                "The peer's message has no signature_algorithms."
+            );
+
     protected byte[] TranscriptHash() => Transcript.Hash(Negotiated.CipherSuite.PrfHash);
 
     protected void Record(HandshakeMessage message) => Transcript.Add13(message.Type, message.Body);
@@ -78,7 +87,7 @@ internal abstract class Handshake13 : HandshakeFlow
     // The peer's certificate in the handshake answers no request by context.
     protected void ReceiveCertificate(HandshakeMessage message, DtlsAlert missing)
     {
-        Certificate13 certificate = Certificate13.Decode(message.Body);
+        var certificate = Certificate13.Decode(message.Body);
         if (certificate.Context.Length != 0)
         {
             throw DtlsException.IllegalParameter("the certificate answers another request");
@@ -99,11 +108,12 @@ internal abstract class Handshake13 : HandshakeFlow
 
     protected void ReceiveCertificateVerify(HandshakeMessage message)
     {
-        CertificateVerify verify = Dtls.Core.Handshake.CertificateVerify.Decode(message.Body);
+        var verify = Dtls.Core.Handshake.CertificateVerify.Decode(message.Body);
         byte[] content = Messages13.SignedContent(
             Context.Role == DtlsRole.Client,
             TranscriptHash()
         );
+        // ! The certificate came before.
         if (
             !Signatures.Verify13(
                 Negotiated.RemoteCertificate!,
@@ -139,13 +149,4 @@ internal abstract class Handshake13 : HandshakeFlow
 
     protected DtlsException Unexpected(HandshakeMessage message) =>
         DtlsException.Unexpected($"{message.Type} where the {Context.Role} expected {Step}");
-
-    protected static ImmutableArray<SignatureScheme> SignatureSchemes(Extensions extensions) =>
-        extensions.TryGet(ExtensionType.SignatureAlgorithms, out ReadOnlySpan<byte> schemes)
-            ? [.. HelloExtensions.ReadSignatureAlgorithms(schemes)]
-            : throw new DtlsException(
-                DtlsAlert.MissingExtension,
-                isRemote: false,
-                "The peer's message has no signature_algorithms."
-            );
 }

@@ -4,23 +4,10 @@ using System.Security.Cryptography;
 
 namespace Dtls.Core.Crypto;
 
-internal enum AeadKind
-{
-    AesGcm,
-    ChaCha20Poly1305,
-    AesCcm,
-}
-
-internal enum AuthenticationKind
-{
-    Ecdsa,
-    Rsa,
-}
-
 // What a cipher suite means for the key schedule and the record layer. For DTLS 1.2 Dtls.Core implements
 // the ephemeral elliptic-curve suites with an AEAD cipher: AES-GCM and ChaCha20-Poly1305, which WebRTC
 // implementations use, and AES-CCM (RFC 7251), which constrained devices and CoAP (RFC 7252 section
-// 9.1.3) use. For DTLS 1.3, the AEAD suites of RFC 8446, whose PrfHash is the HKDF hash.
+// 9.1.3) use. For DTLS 1.3, the AEAD suites of RFC 9846, whose PrfHash is the HKDF hash.
 internal readonly record struct CipherSuiteInfo(
     TlsCipherSuite Suite,
     AeadKind Aead,
@@ -32,7 +19,7 @@ internal readonly record struct CipherSuiteInfo(
     int TagLength = 16
 )
 {
-    // RFC 8446 section 5.5: AES-GCM protects at most 2^24.5 records under one key. RFC 9147 Appendix B:
+    // RFC 9846 section 5.5: AES-GCM protects at most 2^24.5 records under one key. RFC 9147 Appendix B:
     // AES-CCM at most 2^23. ChaCha20-Poly1305's limit lies beyond the 48-bit record sequence number,
     // which ends an epoch first.
     private const ulong AesGcmRecordLimit = 23_726_566;
@@ -44,21 +31,6 @@ internal readonly record struct CipherSuiteInfo(
     private const long DefaultIntegrityLimit = 1L << 36;
     private const long AesCcmIntegrityLimit = 11_863_283;
     private const long AesCcm8IntegrityLimit = 1L << 7;
-
-    // The records one key may protect (RFC 9147 section 4.5.3).
-    public ulong ConfidentialityLimit =>
-        Aead switch
-        {
-            AeadKind.AesGcm => AesGcmRecordLimit,
-            AeadKind.AesCcm => AesCcmRecordLimit,
-            _ => ulong.MaxValue,
-        };
-
-    // The records that may fail to authenticate under one key before the connection must end.
-    public long IntegrityLimit =>
-        Aead != AeadKind.AesCcm ? DefaultIntegrityLimit
-        : TagLength == 8 ? AesCcm8IntegrityLimit
-        : AesCcmIntegrityLimit;
 
     // Offered or accepted when the options name none, most preferred first.
     public static ImmutableArray<TlsCipherSuite> Default { get; } =
@@ -73,7 +45,7 @@ internal readonly record struct CipherSuiteInfo(
         TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_256_CCM,
     ];
 
-    // The DTLS 1.3 suites (RFC 8446 §B.4), most preferred first. They name no key exchange or
+    // The DTLS 1.3 suites (RFC 9846 appendix B.4), most preferred first. They name no key exchange or
     // authentication: those are negotiated separately.
     public static ImmutableArray<TlsCipherSuite> Default13 { get; } =
     [
@@ -82,6 +54,33 @@ internal readonly record struct CipherSuiteInfo(
         TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256,
         TlsCipherSuite.TLS_AES_128_CCM_SHA256,
     ];
+
+    // The records one key may protect (RFC 9147 section 4.5.3).
+    public ulong ConfidentialityLimit =>
+        Aead switch
+        {
+            AeadKind.AesGcm => AesGcmRecordLimit,
+            AeadKind.AesCcm => AesCcmRecordLimit,
+            _ => ulong.MaxValue,
+        };
+
+    // The records that may fail to authenticate under one key before the connection must end.
+    public long IntegrityLimit =>
+        (Aead, TagLength) switch
+        {
+            (AeadKind.AesCcm, 8) => AesCcm8IntegrityLimit,
+            (AeadKind.AesCcm, _) => AesCcmIntegrityLimit,
+            _ => DefaultIntegrityLimit,
+        };
+
+    // Whether this platform's cryptography runs the suite.
+    public bool IsSupported =>
+        Aead switch
+        {
+            AeadKind.ChaCha20Poly1305 => ChaCha20Poly1305.IsSupported,
+            AeadKind.AesCcm => AesCcm.IsSupported,
+            _ => AesGcm.IsSupported,
+        };
 
     public static bool TryGet(TlsCipherSuite suite, out CipherSuiteInfo info)
     {
@@ -169,15 +168,6 @@ internal readonly record struct CipherSuiteInfo(
         };
         return info.Suite != default;
     }
-
-    // Whether this platform's cryptography runs the suite.
-    public bool IsSupported =>
-        Aead switch
-        {
-            AeadKind.ChaCha20Poly1305 => ChaCha20Poly1305.IsSupported,
-            AeadKind.AesCcm => AesCcm.IsSupported,
-            _ => AesGcm.IsSupported,
-        };
 
     // AES-GCM for TLS (RFC 5288): a 4-byte implicit salt and an 8-byte explicit nonce per record.
     private static CipherSuiteInfo Gcm(

@@ -1,26 +1,39 @@
 <Project>
   <PropertyGroup>
-    <!-- Reproducibility is delegated to DotNet.ReproducibleBuilds rather than restated here: it
-         embeds the portable PDB with its Source Link map, sets ContinuousIntegrationBuild on CI,
-         and publishes the repository URL, branch and commit into the nuspec. -->
-    <TargetFramework>net11.0</TargetFramework>
-    <!-- Pinned, not "latest". global.json rolls forward to a newer feature band, and "latest" would
-         then quietly compile against a different language version. Raise this deliberately. -->
-    <LangVersion>15.0</LangVersion>
+    <!-- Reproducibility is delegated to DotNet.ReproducibleBuilds rather than restated here.
+         It sets DebugType to embedded (so the portable PDB with its Source Link map travels
+         inside the assembly and no symbol package is needed), turns on
+         ContinuousIntegrationBuild for every CI provider it recognises, and publishes the
+         repository URL, branch and commit into the nuspec. Source Link itself ships in the
+         SDK. Deterministic is already the SDK default. -->
+    <!-- C# 15 with its memory safety rules, which are a preview feature: every unsafe operation is marked where it
+         happens. The library has none. -->
+    <LangVersion>preview</LangVersion>
+    <Features>$(Features);updated-memory-safety-rules</Features>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <!-- .NET 11 runtime async: the runtime suspends and resumes async methods instead of
-         compiler-generated state machines. -->
-    <Features>runtime-async=on</Features>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AnalysisLevel>latest</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Authors>Agash</Authors>
     <Company>Agash</Company>
     <Copyright>Copyright (c) Agash 2026</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <RepositoryType>git</RepositoryType>
     <RepositoryUrl>https://github.com/Agash/Dtls.Core</RepositoryUrl>
+    <PackageTags>dtls;dtls13;dtls-srtp;srtp;webrtc;tls;udp;security;cryptography;sans-io;aot;nativeaot</PackageTags>
     <PackageProjectUrl>https://github.com/Agash/Dtls.Core</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <EnablePackageValidation>true</EnablePackageValidation>
+    <EnableStrictModeForCompatibleFrameworksInPackage>true</EnableStrictModeForCompatibleFrameworksInPackage>
+    <EnableStrictModeForCompatibleTfms>true</EnableStrictModeForCompatibleTfms>
+    <ApiCompatEnableRuleAttributesMustMatch>true</ApiCompatEnableRuleAttributesMustMatch>
+    <ApiCompatEnableRuleCannotChangeParameterName>true</ApiCompatEnableRuleCannotChangeParameterName>
+    <MinVerTagPrefix>v</MinVerTagPrefix>
   </PropertyGroup>
 </Project>

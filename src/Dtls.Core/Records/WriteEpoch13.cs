@@ -20,7 +20,7 @@ internal sealed class WriteEpoch13(ushort epoch, RecordCipher13 cipher) : WriteE
         Span<byte> record
     )
     {
-        UnifiedHeader header = UnifiedHeader.ForSending(Epoch, connectionId.Length);
+        var header = UnifiedHeader.ForSending(Epoch, connectionId.Length);
         header.Write(record, connectionId, sequence, payload.Length + 1 + cipher.TagLength);
         Span<byte> body = record[header.Size..];
         payload.CopyTo(body);

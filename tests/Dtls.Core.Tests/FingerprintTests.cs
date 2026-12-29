@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -10,9 +11,9 @@ public sealed class FingerprintTests
     public void Parse_FormattedFingerprint_RoundTripsToAnEqualValue()
     {
         using X509Certificate2 certificate = DtlsCertificates.CreateSelfSigned();
-        DtlsFingerprint computed = DtlsFingerprint.Compute(certificate);
+        var computed = DtlsFingerprint.Compute(certificate);
 
-        DtlsFingerprint parsed = DtlsFingerprint.Parse(computed.ToString());
+        var parsed = DtlsFingerprint.Parse(computed.ToString());
 
         Assert.AreEqual(computed, parsed);
         Assert.AreEqual(computed.GetHashCode(), parsed.GetHashCode());
@@ -34,7 +35,8 @@ public sealed class FingerprintTests
     public void Parse_LowerCaseSdpValue_IsAccepted()
     {
         using X509Certificate2 certificate = DtlsCertificates.CreateSelfSigned();
-        string value = DtlsFingerprint.Compute(certificate).ToString().ToLowerInvariant();
+        string value =
+            $"sha-256 {string.Join(':', certificate.GetCertHash(HashAlgorithmName.SHA256).Select(static b => b.ToString("x2", CultureInfo.InvariantCulture)))}";
 
         Assert.IsTrue(DtlsFingerprint.Parse(value).Matches(certificate));
     }
@@ -89,12 +91,9 @@ public sealed class FingerprintTests
     )
     {
         using X509Certificate2 certificate = DtlsCertificates.CreateSelfSigned();
-        DtlsFingerprint computed = DtlsFingerprint.Compute(
-            certificate,
-            new HashAlgorithmName(algorithm)
-        );
+        var computed = DtlsFingerprint.Compute(certificate, new HashAlgorithmName(algorithm));
 
-        Assert.AreEqual(size, computed.Hash.Length);
+        Assert.HasCount(size, computed.Hash);
         Assert.StartsWith(name + " ", computed.ToString());
         Assert.IsTrue(DtlsFingerprint.Parse(computed.ToString()).Matches(certificate));
     }
@@ -112,10 +111,10 @@ public sealed class FingerprintTests
     {
         using X509Certificate2 presented = DtlsCertificates.CreateSelfSigned();
         using X509Certificate2 other = DtlsCertificates.CreateSelfSigned();
-        DtlsFingerprint presentedSha1 = DtlsFingerprint.Compute(presented, HashAlgorithmName.SHA1);
-        DtlsFingerprint presentedSha256 = DtlsFingerprint.Compute(presented);
-        DtlsFingerprint otherSha256 = DtlsFingerprint.Compute(other);
-        DtlsFingerprint otherSha512 = DtlsFingerprint.Compute(other, HashAlgorithmName.SHA512);
+        var presentedSha1 = DtlsFingerprint.Compute(presented, HashAlgorithmName.SHA1);
+        var presentedSha256 = DtlsFingerprint.Compute(presented);
+        var otherSha256 = DtlsFingerprint.Compute(other);
+        var otherSha512 = DtlsFingerprint.Compute(other, HashAlgorithmName.SHA512);
 
         Assert.IsTrue(
             Validates([presentedSha1, presentedSha256, otherSha256], presented),
@@ -135,7 +134,7 @@ public sealed class FingerprintTests
             DtlsFingerprint.CreateValidationCallback(fingerprints)(
                 new object(),
                 certificate,
-                null,
+                chain: null,
                 System.Net.Security.SslPolicyErrors.None
             );
     }

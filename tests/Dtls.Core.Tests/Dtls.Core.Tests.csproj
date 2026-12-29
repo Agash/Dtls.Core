@@ -1,13 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <RootNamespace>Dtls.Core.Tests</RootNamespace>
+    <TargetFramework>net11.0</TargetFramework>
     <!-- The Schannel interop peer calls SSPI through pointers. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Dtls.Core\Dtls.Core.csproj" />
     <!-- The container, to test the service registration; the library needs only the abstractions. -->
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
+    <PackageReference Include="MSTest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Dtls.Core/Dtls.Core.csproj" />
   </ItemGroup>
 </Project>

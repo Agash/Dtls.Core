@@ -41,8 +41,8 @@ public sealed class RecordTests
             receiver.Read(replay, ref again);
 
             Assert.HasCount(2, collector.Payloads);
-            CollectionAssert.AreEqual(first, collector.Payloads[0]);
-            CollectionAssert.AreEqual(second, collector.Payloads[1]);
+            Assert.AreSequenceEqual(first, collector.Payloads[0]);
+            Assert.AreSequenceEqual(second, collector.Payloads[1]);
             Assert.IsEmpty(again.Payloads);
             Assert.AreEqual(2, receiver.Dropped);
         }
@@ -211,20 +211,8 @@ public sealed class RecordTests
         byte[] master = RandomNumberGenerator.GetBytes(48);
         byte[] client = RandomNumberGenerator.GetBytes(32);
         byte[] server = RandomNumberGenerator.GetBytes(32);
-        (RecordCipher write, RecordCipher unusedWrite) = KeySchedule.RecordCiphers(
-            info,
-            master,
-            client,
-            server
-        );
-        (RecordCipher read, RecordCipher unusedRead) = KeySchedule.RecordCiphers(
-            info,
-            master,
-            client,
-            server
-        );
-        unusedWrite.Dispose();
-        unusedRead.Dispose();
+        RecordCipher write = KeySchedule.RecordCipher(info, master, client: true, client, server);
+        RecordCipher read = KeySchedule.RecordCipher(info, master, client: true, client, server);
         RecordWriter sender = new(1200);
         RecordReader receiver = new();
         sender.Install(write);
@@ -243,7 +231,7 @@ public sealed class RecordTests
             int offset
         )
         {
-            CollectionAssert.AreEqual(
+            Assert.AreSequenceEqual(
                 payload.ToArray(),
                 datagram.AsSpan(offset, payload.Length).ToArray()
             );

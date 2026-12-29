@@ -94,7 +94,7 @@ internal sealed class HandshakeContext : IDisposable
     // Takes the version the hellos chose.
     public void SelectVersion(DtlsProtocols version)
     {
-        if ((Settings.Protocols & version) == 0)
+        if ((Settings.Protocols & version) == DtlsProtocols.None)
         {
             throw new DtlsException(
                 DtlsAlert.ProtocolVersion,

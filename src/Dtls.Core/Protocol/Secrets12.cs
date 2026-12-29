@@ -35,15 +35,15 @@ internal sealed class Secrets12 : ConnectionSecrets
         CryptographicOperations.ZeroMemory(premasterSecret);
     }
 
-    public (RecordCipher Client, RecordCipher Server) RecordCiphers() =>
-        KeySchedule.RecordCiphers(_suite, _masterSecret, _clientRandom, _serverRandom);
+    public RecordCipher RecordCipher(bool fromClient) =>
+        KeySchedule.RecordCipher(_suite, _masterSecret, fromClient, _clientRandom, _serverRandom);
 
     public byte[] VerifyData(bool fromClient, ReadOnlySpan<byte> transcriptHash) =>
         KeySchedule.VerifyData(_suite, _masterSecret, fromClient, transcriptHash);
 
     public override void Export(
         string label,
-        ReadOnlySpan<byte> context,
+        ReadOnlySpan<byte> contextValue,
         bool useContext,
         Span<byte> destination
     ) =>
@@ -53,7 +53,7 @@ internal sealed class Secrets12 : ConnectionSecrets
             label,
             _clientRandom,
             _serverRandom,
-            context,
+            contextValue,
             useContext,
             destination
         );

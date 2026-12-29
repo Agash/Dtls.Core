@@ -11,21 +11,18 @@ internal sealed class DatagramPair
         Func<int, byte[], bool>? toClient = null
     )
     {
-        Channel<byte[]> clientToServer = Channel.CreateUnbounded<byte[]>();
-        Channel<byte[]> serverToClient = Channel.CreateUnbounded<byte[]>();
-        Client = new End(clientToServer.Writer, serverToClient.Reader, toServer);
-        Server = new End(serverToClient.Writer, clientToServer.Reader, toClient);
+        Direction clientToServer = new();
+        Direction serverToClient = new();
+        Client = new End(clientToServer, serverToClient, toServer);
+        Server = new End(serverToClient, clientToServer, toClient);
     }
 
     public End Client { get; }
 
     public End Server { get; }
 
-    public sealed class End(
-        ChannelWriter<byte[]> outgoing,
-        ChannelReader<byte[]> incoming,
-        Func<int, byte[], bool>? filter
-    ) : IDatagramTransport
+    public sealed class End(Direction outgoing, Direction incoming, Func<int, byte[], bool>? filter)
+        : IDatagramTransport
     {
         private int _sent;
 
@@ -40,7 +37,7 @@ internal sealed class DatagramPair
             int index = Interlocked.Increment(ref _sent) - 1;
             if (filter is null || filter(index, copy))
             {
-                _ = outgoing.TryWrite(copy);
+                outgoing.Write(copy);
             }
 
             return ValueTask.CompletedTask;
@@ -57,6 +54,68 @@ internal sealed class DatagramPair
         }
 
         // Sends a datagram to the peer as this end, past the filter.
-        public void Inject(byte[] datagram) => _ = outgoing.TryWrite(datagram);
+        public void Inject(byte[] datagram) => outgoing.Write(datagram);
+
+        // Completes once this end's connection has dealt with every datagram that has been sent to it so far.
+        public Task CaughtUpAsync(CancellationToken cancellationToken) =>
+            incoming.CaughtUpAsync(cancellationToken);
+    }
+
+    public sealed class Direction
+    {
+        private readonly Lock _lock = new();
+        private readonly Channel<byte[]> _datagrams = Channel.CreateUnbounded<byte[]>();
+        private long _written;
+        private long _read;
+        private long _dealtWith;
+        private (long Count, TaskCompletionSource Reached)? _waiter;
+
+        public void Write(byte[] datagram)
+        {
+            lock (_lock)
+            {
+                _written++;
+                _ = _datagrams.Writer.TryWrite(datagram);
+            }
+        }
+
+        // A connection reads the next datagram when it is done with the last.
+        public async ValueTask<byte[]> ReadAsync(CancellationToken cancellationToken)
+        {
+            lock (_lock)
+            {
+                _dealtWith = _read;
+                if (_waiter is { } waiter && _dealtWith >= waiter.Count)
+                {
+                    waiter.Reached.SetResult();
+                    _waiter = null;
+                }
+            }
+
+            byte[] datagram = await _datagrams.Reader.ReadAsync(cancellationToken);
+            lock (_lock)
+            {
+                _read++;
+            }
+
+            return datagram;
+        }
+
+        public Task CaughtUpAsync(CancellationToken cancellationToken)
+        {
+            lock (_lock)
+            {
+                if (_dealtWith >= _written)
+                {
+                    return Task.CompletedTask;
+                }
+
+                TaskCompletionSource reached = new(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                _waiter = (_written, reached);
+                return reached.Task.WaitAsync(cancellationToken);
+            }
+        }
     }
 }

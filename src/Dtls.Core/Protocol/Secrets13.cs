@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using Dtls.Core.Crypto;
 using Dtls.Core.Records;
@@ -6,14 +7,17 @@ namespace Dtls.Core.Protocol;
 
 // A DTLS 1.3 connection's secrets (RFC 9846 section 7.1): the handshake traffic secrets while the handshake runs, then
 // the application traffic secrets, which each KeyUpdate replaces, and the exporter's.
+[SuppressMessage(
+    "Reliability",
+    "CA2000:Dispose objects before losing scope",
+    Justification = "The record layer owns the ciphers installed in it."
+)]
 internal sealed class Secrets13(HandshakeContext context) : ConnectionSecrets
 {
     private const string Prefix = KeySchedule13.DtlsPrefix;
 
     private readonly CipherSuiteInfo _suite = context.Negotiated.CipherSuite;
     private readonly bool _isClient = context.Role == DtlsRole.Client;
-    private readonly RecordReader _reader = context.Reader;
-    private readonly RecordWriter _writer = context.Writer;
     private readonly KeySchedule13 _schedule = new(context.Negotiated.CipherSuite.PrfHash);
     private byte[] _clientHandshake = [];
     private byte[] _serverHandshake = [];
@@ -30,11 +34,11 @@ internal sealed class Secrets13(HandshakeContext context) : ConnectionSecrets
         _schedule.Advance(sharedSecret);
         _clientHandshake = _schedule.DeriveSecret("c hs traffic", transcriptHash);
         _serverHandshake = _schedule.DeriveSecret("s hs traffic", transcriptHash);
-        _reader.Install(
+        context.Reader.Install(
             Epochs13.Handshake,
             Cipher(_isClient ? _serverHandshake : _clientHandshake)
         );
-        _writer.Install(
+        context.Writer.Install(
             Epochs13.Handshake,
             Cipher(_isClient ? _clientHandshake : _serverHandshake)
         );
@@ -50,11 +54,11 @@ internal sealed class Secrets13(HandshakeContext context) : ConnectionSecrets
         _exporter = _schedule.DeriveSecret("exp master", transcriptHash);
         _read = _isClient ? server : client;
         _write = _isClient ? client : server;
-        _reader.Install(Epochs13.Application, Cipher(_read));
+        context.Reader.Install(Epochs13.Application, Cipher(_read));
     }
 
     public void InstallApplicationWriteKeys() =>
-        _writer.Install(Epochs13.Application, Cipher(_write));
+        context.Writer.Install(Epochs13.Application, Cipher(_write));
 
     // The verify_data of a handshake Finished.
     public byte[] VerifyData(bool fromClient, ReadOnlySpan<byte> transcriptHash) =>
@@ -77,8 +81,8 @@ internal sealed class Secrets13(HandshakeContext context) : ConnectionSecrets
     public ushort UpdateReadKeys()
     {
         Advance(ref _read);
-        ushort epoch = RecordWriter.NextEpoch(_reader.Epoch);
-        _reader.Install(epoch, Cipher(_read));
+        ushort epoch = RecordWriter.NextEpoch(context.Reader.Epoch);
+        context.Reader.Install(epoch, Cipher(_read));
         return epoch;
     }
 
@@ -86,16 +90,16 @@ internal sealed class Secrets13(HandshakeContext context) : ConnectionSecrets
     public void UpdateWriteKeys()
     {
         Advance(ref _write);
-        _writer.Install(RecordWriter.NextEpoch(_writer.Epoch), Cipher(_write));
+        context.Writer.Install(RecordWriter.NextEpoch(context.Writer.Epoch), Cipher(_write));
     }
 
     // TLS 1.3 does not tell an empty context from none (RFC 9846 section 7.5).
     public override void Export(
         string label,
-        ReadOnlySpan<byte> context,
+        ReadOnlySpan<byte> contextValue,
         bool useContext,
         Span<byte> destination
-    ) => KeySchedule13.Export(_suite.PrfHash, Prefix, _exporter, label, context, destination);
+    ) => KeySchedule13.Export(_suite.PrfHash, Prefix, _exporter, label, contextValue, destination);
 
     public override void Dispose()
     {
@@ -113,9 +117,6 @@ internal sealed class Secrets13(HandshakeContext context) : ConnectionSecrets
         secret = next;
     }
 
-    private RecordCipher13 Cipher(ReadOnlySpan<byte> trafficSecret)
-    {
-        using TrafficKeys keys = KeySchedule13.Keys(_suite, Prefix, trafficSecret);
-        return new RecordCipher13(_suite, keys);
-    }
+    private RecordCipher13 Cipher(ReadOnlySpan<byte> trafficSecret) =>
+        KeySchedule13.RecordCipher(_suite, Prefix, trafficSecret);
 }

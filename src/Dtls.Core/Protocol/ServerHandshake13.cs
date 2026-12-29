@@ -59,6 +59,7 @@ internal sealed class ServerHandshake13(
         byte[] clientShare
     )
     {
+        // ! A server always has a credential.
         LocalCredential credential = Settings.Credential!;
         SignatureScheme scheme = Signatures.Choose13(credential, schemes);
         (byte[] serverShare, byte[] shared) = KeyExchange13.Answer(group, clientShare);

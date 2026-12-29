@@ -1,4 +1,3 @@
-using System.Security.Cryptography.X509Certificates;
 using Dtls.Core.Protocol;
 using Dtls.Core.Records;
 
@@ -8,8 +7,7 @@ namespace Dtls.Core.Tests;
 // Advance moves their clock. Everything happens in the caller's order, so nothing here waits or races.
 internal sealed class AssociationPair : IDisposable
 {
-    private readonly X509Certificate2 _clientCertificate = DtlsCertificates.CreateSelfSigned();
-    private readonly X509Certificate2 _serverCertificate = DtlsCertificates.CreateSelfSigned();
+    private readonly CertificatePair _certificates = new();
     private readonly ManualTimeProvider _time = new();
 
     public AssociationPair(
@@ -20,15 +18,8 @@ internal sealed class AssociationPair : IDisposable
         KeyUsageLimits? serverLimits = null
     )
     {
-        DtlsClientConnectionOptions clientOptions = HandshakeTests.Client(
-            _clientCertificate,
-            _serverCertificate
-        );
-        DtlsServerConnectionOptions serverOptions = HandshakeTests.Server(
-            _serverCertificate,
-            _clientCertificate,
-            cookieExchange: true
-        );
+        DtlsClientConnectionOptions clientOptions = _certificates.ClientOptions();
+        DtlsServerConnectionOptions serverOptions = _certificates.ServerOptions();
         clientOptions.EnabledProtocols = version;
         serverOptions.EnabledProtocols = version;
         client?.Invoke(clientOptions);
@@ -54,7 +45,12 @@ internal sealed class AssociationPair : IDisposable
 
     public void Pump()
     {
-        while (Client.DeliverTo(Server) | Server.DeliverTo(Client)) { }
+        bool any;
+        do
+        {
+            any = Client.DeliverTo(Server);
+            any |= Server.DeliverTo(Client);
+        } while (any);
     }
 
     // Moves the clock, runs what is due and delivers it.
@@ -74,7 +70,7 @@ internal sealed class AssociationPair : IDisposable
             byte[] message = Guid.NewGuid().ToByteArray();
             from.Association.Send(message);
             Pump();
-            CollectionAssert.AreEqual(message, to.Received[^1], Log.ToString());
+            Assert.AreSequenceEqual(message, to.Received[^1], Log.ToString());
         }
     }
 
@@ -82,8 +78,7 @@ internal sealed class AssociationPair : IDisposable
     {
         Client.Dispose();
         Server.Dispose();
-        _clientCertificate.Dispose();
-        _serverCertificate.Dispose();
+        _certificates.Dispose();
     }
 
     internal sealed class Peer : IDisposable

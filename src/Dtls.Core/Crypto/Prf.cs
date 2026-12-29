@@ -3,7 +3,7 @@ using System.Text;
 
 namespace Dtls.Core.Crypto;
 
-// The TLS 1.2 pseudorandom function (RFC 5246 §5): P_hash(secret, label || seed) with the cipher
+// The TLS 1.2 pseudorandom function (RFC 5246 section 5): P_hash(secret, label || seed) with the cipher
 // suite's PRF hash, expanded to the length asked for. Every key, Finished value and exported keying
 // material of the connection comes from here. Scratch space is on the stack for the seeds TLS uses
 // and zeroed after use.
@@ -46,6 +46,17 @@ internal static class Prf
         Compute(hash, secret, label, seed, output);
     }
 
+    public static int HashSize(HashAlgorithmName hash) =>
+        hash.Name switch
+        {
+            nameof(SHA256) => SHA256.HashSizeInBytes,
+            nameof(SHA384) => SHA384.HashSizeInBytes,
+            _ => throw new ArgumentException(
+                $"{hash} is not the hash of a cipher suite Dtls.Core implements.",
+                nameof(hash)
+            ),
+        };
+
     // P_hash: A(0) = seed, A(i) = HMAC(secret, A(i-1)); output = HMAC(secret, A(1) || seed) ||
     // HMAC(secret, A(2) || seed) || ..., truncated to the output's length.
     private static void Expand(
@@ -66,17 +77,17 @@ internal static class Prf
         seed.CopyTo(input[size..]);
 
         // A(1) = HMAC(secret, seed).
-        _ = Hmac(hash, secret, seed, a);
+        _ = CryptographicOperations.HmacData(hash, secret, seed, a);
         int written = 0;
         while (written < output.Length)
         {
             a.CopyTo(input);
-            _ = Hmac(hash, secret, input, block);
+            _ = CryptographicOperations.HmacData(hash, secret, input, block);
             int take = Math.Min(size, output.Length - written);
             block[..take].CopyTo(output[written..]);
             written += take;
             // A(i+1) = HMAC(secret, A(i)), into scratch: HMAC does not promise in-place output.
-            _ = Hmac(hash, secret, a, block);
+            _ = CryptographicOperations.HmacData(hash, secret, a, block);
             block.CopyTo(a);
         }
 
@@ -84,24 +95,4 @@ internal static class Prf
         CryptographicOperations.ZeroMemory(block);
         CryptographicOperations.ZeroMemory(input);
     }
-
-    public static int HashSize(HashAlgorithmName hash) =>
-        hash == HashAlgorithmName.SHA256 ? SHA256.HashSizeInBytes
-        : hash == HashAlgorithmName.SHA384 ? SHA384.HashSizeInBytes
-        : throw new ArgumentException($"{hash} is not a TLS 1.2 PRF hash.", nameof(hash));
-
-    public static byte[] Hash(HashAlgorithmName hash, ReadOnlySpan<byte> data) =>
-        hash == HashAlgorithmName.SHA256 ? SHA256.HashData(data)
-        : hash == HashAlgorithmName.SHA384 ? SHA384.HashData(data)
-        : throw new ArgumentException($"{hash} is not a TLS 1.2 PRF hash.", nameof(hash));
-
-    private static int Hmac(
-        HashAlgorithmName hash,
-        ReadOnlySpan<byte> key,
-        ReadOnlySpan<byte> data,
-        Span<byte> destination
-    ) =>
-        hash == HashAlgorithmName.SHA256 ? HMACSHA256.HashData(key, data, destination)
-        : hash == HashAlgorithmName.SHA384 ? HMACSHA384.HashData(key, data, destination)
-        : throw new ArgumentException($"{hash} is not a TLS 1.2 PRF hash.", nameof(hash));
 }

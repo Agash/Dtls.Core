@@ -6,10 +6,10 @@ namespace Dtls.Core.Handshake;
 // The bodies of the hello extensions Dtls.Core sends and reads.
 internal static class HelloExtensions
 {
-    // The uncompressed point format, the only one RFC 8422 §5.1.2 still allows.
+    // The uncompressed point format, the only one RFC 8422 section 5.1.2 still allows.
     private const byte Uncompressed = 0;
 
-    // RFC 8422 §5.1.1: a list of named groups.
+    // RFC 8422 section 5.1.1: a list of named groups.
     public static byte[] SupportedGroups(IEnumerable<DtlsNamedGroup> groups)
     {
         WireWriter writer = new(16);
@@ -43,7 +43,7 @@ internal static class HelloExtensions
         return groups;
     }
 
-    // RFC 8422 §5.1.2.
+    // RFC 8422 section 5.1.2.
     public static byte[] PointFormats() => [1, Uncompressed];
 
     public static bool OffersUncompressedPoints(ReadOnlySpan<byte> data)
@@ -54,7 +54,7 @@ internal static class HelloExtensions
         return formats.Contains(Uncompressed);
     }
 
-    // RFC 5246 §7.4.1.4.1.
+    // RFC 5246 section 7.4.1.4.1.
     public static byte[] SignatureAlgorithms(IEnumerable<SignatureScheme> schemes)
     {
         WireWriter writer = new(16);
@@ -76,7 +76,7 @@ internal static class HelloExtensions
         return [.. CertificateRequest.SchemeList(bytes)];
     }
 
-    // RFC 5764 §4.1.1: the profiles and an MKI, which Dtls.Core leaves empty.
+    // RFC 5764 section 4.1.1: the profiles and an MKI, which Dtls.Core leaves empty.
     public static byte[] UseSrtp(IEnumerable<SrtpProtectionProfile> profiles)
     {
         WireWriter writer = new(16);
@@ -112,7 +112,7 @@ internal static class HelloExtensions
         return profiles;
     }
 
-    // RFC 7301 §3.1: a list of protocol names.
+    // RFC 7301 section 3.1: a list of protocol names.
     public static byte[] ApplicationProtocols(IEnumerable<SslApplicationProtocol> protocols)
     {
         WireWriter writer = new(32);
@@ -148,12 +148,12 @@ internal static class HelloExtensions
             : throw DtlsException.Decode("an empty application protocol list");
     }
 
-    // RFC 5746 §3.2: an initial handshake's renegotiation_info carries an empty renegotiated_connection.
+    // RFC 5746 section 3.2: an initial handshake's renegotiation_info carries an empty renegotiated_connection.
     public static byte[] EmptyRenegotiationInfo() => [0];
 
     public static bool IsEmptyRenegotiationInfo(ReadOnlySpan<byte> data) => data is [0];
 
-    // RFC 9146 §3: the CID the sender wants in the records it receives.
+    // RFC 9146 section 3: the CID the sender wants in the records it receives.
     public static byte[] ConnectionId(ReadOnlySpan<byte> cid)
     {
         WireWriter writer = new(1 + cid.Length);
@@ -169,7 +169,7 @@ internal static class HelloExtensions
         return cid.ToArray();
     }
 
-    // RFC 8449 §4: the most plaintext the sender takes in a protected record.
+    // RFC 8449 section 4: the most plaintext the sender takes in a protected record.
     public static byte[] RecordSizeLimit(int limit)
     {
         WireWriter writer = new(2);

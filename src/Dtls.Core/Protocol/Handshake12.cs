@@ -21,6 +21,8 @@ internal abstract class Handshake12(HandshakeContext context) : HandshakeFlow(co
 
     protected HandshakeStep Step { get; set; }
 
+    protected bool IsClient => Context.Role == DtlsRole.Client;
+
     protected Transcript Transcript { get; } = new();
 
     protected Secrets12? Secrets { get; private set; }
@@ -62,15 +64,13 @@ internal abstract class Handshake12(HandshakeContext context) : HandshakeFlow(co
             premasterSecret,
             ExtendedMasterSecret ? TranscriptHash() : []
         );
-        (RecordCipher client, RecordCipher server) = Secrets.RecordCiphers();
-        (_read, RecordCipher write) =
-            Context.Role == DtlsRole.Client ? (server, client) : (client, server);
-        return write;
+        _read = Secrets.RecordCipher(fromClient: !IsClient);
+        return Secrets.RecordCipher(fromClient: IsClient);
     }
 
     protected HandshakeMessage Finished()
     {
-        byte[] verifyData = Secrets!.VerifyData(Context.Role == DtlsRole.Client, TranscriptHash());
+        byte[] verifyData = VerifyData(fromClient: IsClient);
         HandshakeMessage finished = Context.Flights.Message(HandshakeType.Finished, writer =>
             writer.WriteBytes(verifyData)
         );
@@ -80,7 +80,7 @@ internal abstract class Handshake12(HandshakeContext context) : HandshakeFlow(co
 
     protected void ReceiveFinished(HandshakeMessage message)
     {
-        byte[] expected = Secrets!.VerifyData(Context.Role != DtlsRole.Client, TranscriptHash());
+        byte[] expected = VerifyData(fromClient: !IsClient);
         if (!CryptographicOperations.FixedTimeEquals(expected, message.Body))
         {
             throw DtlsException.DecryptError("the peer's Finished does not match the handshake");
@@ -98,6 +98,9 @@ internal abstract class Handshake12(HandshakeContext context) : HandshakeFlow(co
 
     protected DtlsException Unexpected(HandshakeMessage message) =>
         DtlsException.Unexpected($"{message.Type} where the {Context.Role} expected {Step}");
+
+    // ! The client's key exchange, which makes the secrets, comes before either Finished.
+    private byte[] VerifyData(bool fromClient) => Secrets!.VerifyData(fromClient, TranscriptHash());
 
     private byte[] TranscriptHash() => Transcript.Hash(Negotiated.CipherSuite.PrfHash);
 }

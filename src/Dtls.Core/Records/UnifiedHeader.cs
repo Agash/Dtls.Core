@@ -40,7 +40,7 @@ internal readonly record struct UnifiedHeader(
             (first & LengthBit) != 0,
             first & EpochMask
         );
-        return (first & ConnectionIdBit) != 0 == connectionIdLength > 0;
+        return (first & ConnectionIdBit) != 0 == (connectionIdLength > 0);
     }
 
     public ReadOnlySpan<byte> ConnectionId(ReadOnlySpan<byte> record) =>

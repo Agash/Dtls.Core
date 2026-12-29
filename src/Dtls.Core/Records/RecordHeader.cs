@@ -1,10 +1,12 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 
 namespace Dtls.Core.Records;
 
 // The header of an unprotected record and of every DTLS 1.2 record (RFC 6347 section 4.1): type, version, epoch,
 // 48-bit sequence number and length. A tls12_cid record has the connection ID before the length (RFC 9146
 // section 4).
+[StructLayout(LayoutKind.Auto)]
 internal readonly record struct RecordHeader(
     ContentType Type,
     ushort Version,
@@ -50,18 +52,6 @@ internal readonly record struct RecordHeader(
     public static ReadOnlySpan<byte> ConnectionId(ReadOnlySpan<byte> record, int length) =>
         record.Slice(ConnectionIdAt, length);
 
-    public void Write(Span<byte> destination, ReadOnlySpan<byte> connectionId)
-    {
-        destination[0] = (byte)Type;
-        BinaryPrimitives.WriteUInt16BigEndian(destination[1..], Version);
-        BinaryPrimitives.WriteUInt64BigEndian(destination[3..], Number.Combined);
-        connectionId.CopyTo(destination[ConnectionIdAt..]);
-        BinaryPrimitives.WriteUInt16BigEndian(
-            destination[(ConnectionIdAt + connectionId.Length)..],
-            (ushort)Length
-        );
-    }
-
     public static int AdditionalDataLength(int connectionIdLength) =>
         AdditionalDataFixed + connectionIdLength;
 
@@ -84,6 +74,18 @@ internal readonly record struct RecordHeader(
         BinaryPrimitives.WriteUInt16BigEndian(
             destination[(21 + connectionId.Length)..],
             (ushort)innerLength
+        );
+    }
+
+    public void Write(Span<byte> destination, ReadOnlySpan<byte> connectionId)
+    {
+        destination[0] = (byte)Type;
+        BinaryPrimitives.WriteUInt16BigEndian(destination[1..], Version);
+        BinaryPrimitives.WriteUInt64BigEndian(destination[3..], Number.Combined);
+        connectionId.CopyTo(destination[ConnectionIdAt..]);
+        BinaryPrimitives.WriteUInt16BigEndian(
+            destination[(ConnectionIdAt + connectionId.Length)..],
+            (ushort)Length
         );
     }
 }

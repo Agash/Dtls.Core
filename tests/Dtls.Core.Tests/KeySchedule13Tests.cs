@@ -8,7 +8,7 @@ namespace Dtls.Core.Tests;
 [TestClass]
 public sealed class KeySchedule13Tests
 {
-    // RFC 8448 §3, the simple 1-RTT handshake, with TLS's "tls13 " prefix: DTLS differs only in it.
+    // RFC 8448 section 3, the simple 1-RTT handshake, with TLS's "tls13 " prefix: DTLS differs only in it.
     private const string TlsPrefix = "tls13 ";
 
     [TestMethod]
@@ -71,9 +71,9 @@ public sealed class KeySchedule13Tests
         }
 
         byte[] block = new byte[64];
-        RecordCipher13.ChaCha20Block(key, 1, nonce, block);
+        RecordNumberMask.ChaCha20Block(key, 1, nonce, block);
 
-        CollectionAssert.AreEqual(keystream, block);
+        Assert.AreSequenceEqual(keystream, block);
     }
 
     [TestMethod]
@@ -92,14 +92,8 @@ public sealed class KeySchedule13Tests
         byte[] secret = RandomNumberGenerator.GetBytes(Prf.HashSize(suite.PrfHash));
         using RecordWriter sender = new(1200);
         using RecordReader receiver = new();
-        sender.Install(
-            3,
-            new RecordCipher13(suite, KeySchedule13.Keys(suite, KeySchedule13.DtlsPrefix, secret))
-        );
-        receiver.Install(
-            3,
-            new RecordCipher13(suite, KeySchedule13.Keys(suite, KeySchedule13.DtlsPrefix, secret))
-        );
+        sender.Install(3, KeySchedule13.RecordCipher(suite, KeySchedule13.DtlsPrefix, secret));
+        receiver.Install(3, KeySchedule13.RecordCipher(suite, KeySchedule13.DtlsPrefix, secret));
 
         byte[] payload = RandomNumberGenerator.GetBytes(100);
         Assert.AreEqual(
@@ -120,7 +114,7 @@ public sealed class KeySchedule13Tests
             (ContentType.ApplicationData, new RecordNumber(3, 0)),
             (collector.Records[0].Type, collector.Records[0].Number)
         );
-        CollectionAssert.AreEqual(payload, collector.Records[0].Payload);
+        Assert.AreSequenceEqual(payload, collector.Records[0].Payload);
         Assert.AreEqual(ContentType.Ack, collector.Records[1].Type);
     }
 

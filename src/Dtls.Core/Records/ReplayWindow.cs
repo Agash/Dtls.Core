@@ -1,6 +1,6 @@
 namespace Dtls.Core.Records;
 
-// Anti-replay for one epoch (RFC 6347 §4.1.2.6, after RFC 4303 §3.4.3): the highest sequence number
+// Anti-replay for one epoch (RFC 6347 section 4.1.2.6, after RFC 4303 section 3.4.3): the highest sequence number
 // seen and a 64-record bitmap behind it. A record is accepted once; one older than the window is
 // dropped. A record is only marked seen after it authenticates, so forged records cannot move the
 // window.

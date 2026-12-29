@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging;
 namespace Dtls.Core;
 
 /// <summary>
-/// A DTLS 1.2 connection (RFC 6347) over a datagram transport: an authenticated, encrypted datagram
+/// A DTLS 1.3 (RFC 9147) or DTLS 1.2 (RFC 6347) connection over a datagram transport: an authenticated, encrypted datagram
 /// channel to one peer, and with DTLS-SRTP the keys for its media.
 /// </summary>
 /// <remarks>
@@ -32,8 +32,8 @@ public sealed class DtlsConnection : IAsyncDisposable
 {
     private const int ReceiveBufferSize = 65535;
 
-    // Labels RFC 5705 §4 keeps from exporters: TLS's own uses of the PRF.
-    private static readonly string[] s_reservedLabels =
+    // Labels RFC 5705 section 4 keeps from exporters: TLS's own uses of the PRF.
+    private static readonly string[] _reservedLabels =
     [
         "client finished",
         "server finished",
@@ -49,12 +49,12 @@ public sealed class DtlsConnection : IAsyncDisposable
     private readonly IDatagramTransport _transport;
     private readonly ITimer _timer;
     private readonly CancellationTokenSource _stop = new();
-    private bool _warnedPeerNotFollowed;
     private readonly TaskCompletionSource _handshake = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
     private readonly Channel<ReceivedRecord> _received;
     private readonly List<Range> _applicationData = [];
+    private bool _warnedPeerNotFollowed;
     private Task _receiveLoop = Task.CompletedTask;
     private bool _disposed;
     private long _applicationDropped;
@@ -73,38 +73,38 @@ public sealed class DtlsConnection : IAsyncDisposable
             DropReceived
         );
         _timer = settings.TimeProvider.CreateTimer(
-            static state => ((DtlsConnection)state!).OnTimer(),
-            this,
+            _ => OnTimer(),
+            state: null,
             Timeout.InfiniteTimeSpan,
             Timeout.InfiniteTimeSpan
         );
     }
 
-    /// <summary>The peer's certificate, which the handshake validated.</summary>
+    /// <summary>Gets the peer's certificate, which the handshake validated.</summary>
     public X509Certificate2? RemoteCertificate => _association.Negotiated.RemoteCertificate;
 
-    /// <summary>The DTLS version the handshake settled on.</summary>
+    /// <summary>Gets the DTLS version the handshake settled on.</summary>
     public DtlsProtocols NegotiatedProtocol => _association.Negotiated.Version;
 
-    /// <summary>The cipher suite the handshake chose.</summary>
+    /// <summary>Gets the cipher suite the handshake chose.</summary>
     public TlsCipherSuite NegotiatedCipherSuite => _association.Negotiated.CipherSuite.Suite;
 
-    /// <summary>The group the key exchange ran on.</summary>
+    /// <summary>Gets the group the key exchange ran on.</summary>
     public DtlsNamedGroup NegotiatedGroup => _association.Negotiated.Group;
 
-    /// <summary>The application protocol ALPN chose; default when none was negotiated.</summary>
+    /// <summary>Gets the application protocol ALPN chose; default when none was negotiated.</summary>
     public SslApplicationProtocol NegotiatedApplicationProtocol =>
         _association.Negotiated.ApplicationProtocol;
 
     /// <summary>
-    /// The SRTP master keys and salts (RFC 5764 §4.2) when the options asked for DTLS-SRTP; null
+    /// Gets the SRTP master keys and salts (RFC 5764 section 4.2) when the options asked for DTLS-SRTP; null
     /// otherwise.
     /// </summary>
     public SrtpKeyingMaterial? SrtpKeyingMaterial => _association.SrtpKeyingMaterial;
 
     /// <summary>
-    /// The most application data one <see cref="SendAsync"/> carries: the datagram limit less the
-    /// record's overhead, and no more than the peer's record size limit.
+    /// Gets the most application data one <see cref="SendAsync"/> carries: the datagram limit less the record's
+    /// overhead, and no more than the peer's record size limit.
     /// </summary>
     public int MaximumApplicationDataSize
     {
@@ -118,8 +118,8 @@ public sealed class DtlsConnection : IAsyncDisposable
     }
 
     /// <summary>
-    /// The connection ID this side's protected records carry, as the peer asked for (RFC 9146); empty
-    /// when the peer asked for none or the IDs were not agreed.
+    /// Gets the connection ID this side's protected records carry, as the peer asked for (RFC 9146); empty when the
+    /// peer asked for none or the IDs were not agreed.
     /// </summary>
     public ReadOnlyMemory<byte> RemoteConnectionId
     {
@@ -133,8 +133,8 @@ public sealed class DtlsConnection : IAsyncDisposable
     }
 
     /// <summary>
-    /// The connection ID the peer's protected records carry, as this side asked for; empty when this side
-    /// asked for none or the IDs were not agreed.
+    /// Gets the connection ID the peer's protected records carry, as this side asked for; empty when this side asked
+    /// for none or the IDs were not agreed.
     /// </summary>
     public ReadOnlyMemory<byte> LocalConnectionId
     {
@@ -148,8 +148,8 @@ public sealed class DtlsConnection : IAsyncDisposable
     }
 
     /// <summary>
-    /// The most plaintext the peer takes in a protected record (RFC 8449): what it advertised, or the
-    /// protocol's limit when it advertised nothing. <see cref="MaximumApplicationDataSize"/> keeps to it.
+    /// Gets the most plaintext the peer takes in a protected record (RFC 8449): what it advertised, or the protocol's
+    /// limit when it advertised nothing. <see cref="MaximumApplicationDataSize"/> keeps to it.
     /// </summary>
     public int PeerRecordSizeLimit
     {
@@ -162,7 +162,7 @@ public sealed class DtlsConnection : IAsyncDisposable
         }
     }
 
-    /// <summary>What the connection has sent, received and refused so far.</summary>
+    /// <summary>Gets what the connection has sent, received and refused so far.</summary>
     public DtlsConnectionStatistics Statistics
     {
         get
@@ -178,9 +178,8 @@ public sealed class DtlsConnection : IAsyncDisposable
     }
 
     /// <summary>
-    /// The largest datagram sent. It starts at <see cref="DtlsConnectionOptions.MaximumDatagramSize"/>;
-    /// setting it tells the connection the path MTU changed, as when ICE moves to another candidate
-    /// pair.
+    /// Gets or sets the largest datagram sent. It starts at <see cref="DtlsConnectionOptions.MaximumDatagramSize"/>; setting
+    /// it tells the connection the path MTU changed, as when ICE moves to another candidate pair.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The size is under 256 or over 65,507 bytes.</exception>
     public int MaximumDatagramSize
@@ -203,6 +202,21 @@ public sealed class DtlsConnection : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Gets the peer's spare connection IDs this side can switch to with <see cref="TryUseNextConnectionId"/> (DTLS
+    /// 1.3, RFC 9147 section 9).
+    /// </summary>
+    public int SpareConnectionIds
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _association.ConnectionIds.Spares;
+            }
+        }
+    }
+
     /// <summary>Connects to a DTLS server: runs the handshake as the client.</summary>
     /// <param name="transport">The datagram path to the server; it stays the caller's to dispose.</param>
     /// <param name="options">The client's options.</param>
@@ -221,7 +235,11 @@ public sealed class DtlsConnection : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(options);
-        return StartAsync(transport, ProtocolSettings.ForClient(options), cancellationToken);
+        return StartAsync(
+            transport,
+            ProtocolSettings.ForClient(options, options.LoggerFactory, options.TimeProvider),
+            cancellationToken
+        );
     }
 
     /// <summary>Accepts a DTLS client: runs the handshake as the server.</summary>
@@ -242,7 +260,11 @@ public sealed class DtlsConnection : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(options);
-        return StartAsync(transport, ProtocolSettings.ForServer(options), cancellationToken);
+        return StartAsync(
+            transport,
+            ProtocolSettings.ForServer(options, options.LoggerFactory, options.TimeProvider),
+            cancellationToken
+        );
     }
 
     /// <summary>Sends application data as one datagram.</summary>
@@ -270,6 +292,7 @@ public sealed class DtlsConnection : IAsyncDisposable
             // that arrived meanwhile does not unsend it; a failure does say the transport broke.
             if (_association.State == AssociationState.Failed)
             {
+                // ! A failed association has its error.
                 ExceptionDispatchInfo.Throw(_association.Error!);
             }
         }
@@ -346,21 +369,6 @@ public sealed class DtlsConnection : IAsyncDisposable
             nameof(context)
         );
         Export(label, context, useContext: true, destination);
-    }
-
-    /// <summary>
-    /// The peer's spare connection IDs this side can switch to with <see cref="TryUseNextConnectionId"/>
-    /// (DTLS 1.3, RFC 9147 section 9).
-    /// </summary>
-    public int SpareConnectionIds
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _association.ConnectionIds.Spares;
-            }
-        }
     }
 
     /// <summary>
@@ -451,7 +459,7 @@ public sealed class DtlsConnection : IAsyncDisposable
     /// <summary>
     /// Shuts down this side's sending with a close_notify alert. In DTLS 1.3 the peer may go on
     /// sending, and <see cref="ReceiveAsync"/> delivers it until the peer shuts down too
-    /// (RFC 8446 section 6.1). DTLS 1.2 has no half-close, so there this closes the connection.
+    /// (RFC 9846 section 6.1). DTLS 1.2 has no half-close, so there this closes the connection.
     /// </summary>
     /// <param name="cancellationToken">Cancels sending the alert.</param>
     /// <returns>A task that completes when the alert has been sent.</returns>
@@ -544,6 +552,13 @@ public sealed class DtlsConnection : IAsyncDisposable
         }
     }
 
+    // What ConnectAsync and AcceptAsync throw for a failed handshake, as SslStream does: a protocol
+    // failure is an AuthenticationException with the DTLS detail inside.
+    private static Exception HandshakeError(Exception error) =>
+        error is DtlsException dtls
+            ? new AuthenticationException($"The DTLS handshake failed: {dtls.Message}", dtls)
+            : error;
+
     // Reads the transport for the connection's lifetime: the handshake, the peer's retransmissions and
     // alerts, and application data for ReceiveAsync.
     private async Task ReceiveLoopAsync()
@@ -564,7 +579,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                     sender = FollowPeer();
                     foreach (Range range in _applicationData)
                     {
-                        ReceivedRecord record = ReceivedRecord.Copy(buffer.AsSpan(range));
+                        var record = ReceivedRecord.Copy(buffer.AsSpan(range));
                         if (!_received.Writer.TryWrite(record))
                         {
                             DropReceived(record);
@@ -770,6 +785,7 @@ public sealed class DtlsConnection : IAsyncDisposable
 
                 break;
             case AssociationState.Failed:
+                // ! A failed association has its error.
                 Exception error = _association.Error!;
                 _ = _handshake.TrySetException(HandshakeError(error));
                 _ = _received.Writer.TryComplete(error);
@@ -801,19 +817,13 @@ public sealed class DtlsConnection : IAsyncDisposable
         _ = _timer.Change(due, Timeout.InfiniteTimeSpan);
     }
 
-    // What ConnectAsync and AcceptAsync throw for a failed handshake, as SslStream does: a protocol
-    // failure is an AuthenticationException with the DTLS detail inside.
-    private static Exception HandshakeError(Exception error) =>
-        error is DtlsException dtls
-            ? new AuthenticationException($"The DTLS handshake failed: {dtls.Message}", dtls)
-            : error;
-
     private void ThrowIfUnusable()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         switch (_association.State)
         {
             case AssociationState.Failed:
+                // ! A failed association has its error.
                 ExceptionDispatchInfo.Throw(_association.Error!);
                 break;
             case AssociationState.Closed:
@@ -839,7 +849,7 @@ public sealed class DtlsConnection : IAsyncDisposable
     )
     {
         ArgumentException.ThrowIfNullOrEmpty(label);
-        if (s_reservedLabels.Contains(label, StringComparer.Ordinal))
+        if (_reservedLabels.Contains(label, StringComparer.Ordinal))
         {
             throw new ArgumentException(
                 $"\"{label}\" is a label TLS keeps for itself.",

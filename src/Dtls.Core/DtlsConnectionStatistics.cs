@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Dtls.Core;
 
 /// <summary>What a connection has sent, received and refused so far.</summary>
@@ -15,6 +17,7 @@ namespace Dtls.Core;
 /// (<see cref="DtlsConnectionOptions.ReceiveQueueCapacity"/>).
 /// </param>
 /// <param name="HandshakeDuration">How long the handshake took; null before it completes.</param>
+[StructLayout(LayoutKind.Auto)]
 public readonly record struct DtlsConnectionStatistics(
     long DatagramsSent,
     long DatagramsReceived,
@@ -28,8 +31,8 @@ public readonly record struct DtlsConnectionStatistics(
 )
 {
     /// <summary>
-    /// Application records not sent because the write keys were at their AEAD's limit while a DTLS 1.3
-    /// KeyUpdate waited for its acknowledgement (RFC 9147 section 4.5.3).
+    /// Gets or initializes the application records not sent because the write keys were at their AEAD's limit while a
+    /// DTLS 1.3 KeyUpdate waited for its acknowledgement (RFC 9147 section 4.5.3).
     /// </summary>
     public long ApplicationRecordsHeldBack { get; init; }
 }

@@ -11,5 +11,5 @@ public enum DtlsProtocols
     Dtls12 = 1,
 
     /// <summary>DTLS 1.3 (RFC 9147).</summary>
-    Dtls13 = 2,
+    Dtls13 = 1 << 1,
 }

@@ -3,12 +3,12 @@ using System.Security.Cryptography;
 namespace Dtls.Core.Crypto;
 
 // The client's side of one DTLS 1.3 key exchange, and the server's answer to it. The ECDHE groups send the
-// same kind of share both ways (RFC 8446 section 4.2.8). X25519MLKEM768 (RFC 10024) does not: the client
+// same kind of share both ways (RFC 9846 section 4.3.8). X25519MLKEM768 (RFC 10024) does not: the client
 // sends an ML-KEM-768 encapsulation key and an X25519 share, the server answers with a ciphertext for that
 // key and its own X25519 share, and the secret is the ML-KEM secret followed by the X25519 secret.
 internal sealed class KeyExchange13 : IDisposable
 {
-    private static readonly MLKemAlgorithm s_mlKem = MLKemAlgorithm.MLKem768;
+    private static readonly MLKemAlgorithm _parameters = MLKemAlgorithm.MLKem768;
 
     private readonly KeyShare _ecdhe;
     private readonly MLKem? _mlKem;
@@ -23,15 +23,15 @@ internal sealed class KeyExchange13 : IDisposable
             : [.. mlKem.ExportEncapsulationKey(), .. ecdhe.PublicKey];
     }
 
-    public DtlsNamedGroup Group { get; }
-
-    public byte[] ClientShare { get; }
-
     // The groups this platform can run in DTLS 1.3, most preferred first.
     public static IEnumerable<DtlsNamedGroup> SupportedGroups =>
         IsHybridSupported
             ? KeyShare.SupportedGroups.Prepend(DtlsNamedGroup.X25519MLKem768)
             : KeyShare.SupportedGroups;
+
+    public DtlsNamedGroup Group { get; }
+
+    public byte[] ClientShare { get; }
 
     private static bool IsHybridSupported =>
         MLKem.IsSupported && KeyShare.IsSupported(DtlsNamedGroup.X25519);
@@ -41,8 +41,8 @@ internal sealed class KeyExchange13 : IDisposable
 
     public static KeyExchange13 Offer(DtlsNamedGroup group) =>
         group == DtlsNamedGroup.X25519MLKem768
-            ? new(group, KeyShare.Create(DtlsNamedGroup.X25519), MLKem.GenerateKey(s_mlKem))
-            : new(group, KeyShare.Create(group), null);
+            ? new(group, KeyShare.Create(DtlsNamedGroup.X25519), MLKem.GenerateKey(_parameters))
+            : new(group, KeyShare.Create(group), mlKem: null);
 
     // The server's share for the client's, and the secret both sides now have.
     public static (byte[] ServerShare, byte[] Secret) Answer(
@@ -52,14 +52,14 @@ internal sealed class KeyExchange13 : IDisposable
     {
         if (group != DtlsNamedGroup.X25519MLKem768)
         {
-            using KeyShare share = KeyShare.Create(group);
+            using var share = KeyShare.Create(group);
             return (share.PublicKey, share.DeriveSecret(clientShare));
         }
 
-        int keySize = s_mlKem.EncapsulationKeySizeInBytes;
+        int keySize = _parameters.EncapsulationKeySizeInBytes;
         RequireLength(clientShare, keySize);
         (byte[] ciphertext, byte[] mlKemSecret) = Encapsulate(clientShare[..keySize]);
-        using KeyShare ecdhe = KeyShare.Create(DtlsNamedGroup.X25519);
+        using var ecdhe = KeyShare.Create(DtlsNamedGroup.X25519);
         return (
             [.. ciphertext, .. ecdhe.PublicKey],
             Combine(mlKemSecret, ecdhe.DeriveSecret(clientShare[keySize..]))
@@ -74,10 +74,10 @@ internal sealed class KeyExchange13 : IDisposable
             return _ecdhe.DeriveSecret(serverShare);
         }
 
-        int ciphertextSize = s_mlKem.CiphertextSizeInBytes;
+        int ciphertextSize = _parameters.CiphertextSizeInBytes;
         RequireLength(serverShare, ciphertextSize);
         byte[] x25519Secret = _ecdhe.DeriveSecret(serverShare[ciphertextSize..]);
-        byte[] mlKemSecret = new byte[s_mlKem.SharedSecretSizeInBytes];
+        byte[] mlKemSecret = new byte[_parameters.SharedSecretSizeInBytes];
         try
         {
             _mlKem.Decapsulate(serverShare[..ciphertextSize], mlKemSecret);
@@ -107,7 +107,7 @@ internal sealed class KeyExchange13 : IDisposable
     {
         try
         {
-            using MLKem peer = MLKem.ImportEncapsulationKey(s_mlKem, key);
+            using var peer = MLKem.ImportEncapsulationKey(_parameters, key);
             peer.Encapsulate(out byte[] ciphertext, out byte[] secret);
             return (ciphertext, secret);
         }

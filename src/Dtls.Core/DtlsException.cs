@@ -7,22 +7,22 @@ namespace Dtls.Core;
 /// </summary>
 public sealed class DtlsException : IOException
 {
-    /// <summary>Creates an exception for an internal error.</summary>
+    /// <summary>Initializes a new instance of the <see cref="DtlsException"/> class for an internal error.</summary>
     public DtlsException()
         : this(DtlsAlert.InternalError, isRemote: false, "The DTLS connection failed.") { }
 
-    /// <summary>Creates an exception for an internal error.</summary>
+    /// <summary>Initializes a new instance of the <see cref="DtlsException"/> class for an internal error.</summary>
     /// <param name="message">What happened.</param>
     public DtlsException(string message)
         : this(DtlsAlert.InternalError, isRemote: false, message) { }
 
-    /// <summary>Creates an exception for an internal error.</summary>
+    /// <summary>Initializes a new instance of the <see cref="DtlsException"/> class for an internal error.</summary>
     /// <param name="message">What happened.</param>
     /// <param name="innerException">What caused it.</param>
     public DtlsException(string message, Exception innerException)
         : base(message, innerException) => Alert = DtlsAlert.InternalError;
 
-    /// <summary>Creates an exception for an alert.</summary>
+    /// <summary>Initializes a new instance of the <see cref="DtlsException"/> class for an alert.</summary>
     /// <param name="alert">The alert.</param>
     /// <param name="isRemote">Whether the peer sent it.</param>
     /// <param name="message">What happened.</param>
@@ -33,10 +33,10 @@ public sealed class DtlsException : IOException
         IsRemote = isRemote;
     }
 
-    /// <summary>The alert the connection failed with.</summary>
+    /// <summary>Gets the alert the connection failed with.</summary>
     public DtlsAlert Alert { get; }
 
-    /// <summary>Whether the peer sent the alert, rather than this side.</summary>
+    /// <summary>Gets a value indicating whether the peer sent the alert, rather than this side.</summary>
     public bool IsRemote { get; }
 
     // Whether a forged or corrupted copy of a message can cause this fault. The outcomes of a well-formed negotiation
@@ -70,7 +70,7 @@ public sealed class DtlsException : IOException
     internal static DtlsException DecryptError(string what) =>
         new(DtlsAlert.DecryptError, isRemote: false, $"Verification failed: {what}.");
 
-    // A certificate that does not even parse: bad_certificate on the wire (RFC 5246 §7.2.2), but
+    // A certificate that does not even parse: bad_certificate on the wire (RFC 5246 section 7.2.2), but
     // a fault any corrupted or forged copy of the message causes.
     internal static DtlsException CorruptCertificate(string what) =>
         new(

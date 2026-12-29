@@ -6,7 +6,7 @@ internal abstract class ConnectionSecrets : IDisposable
     // Keying material for the application (RFC 5705).
     public abstract void Export(
         string label,
-        ReadOnlySpan<byte> context,
+        ReadOnlySpan<byte> contextValue,
         bool useContext,
         Span<byte> destination
     );

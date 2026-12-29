@@ -16,7 +16,7 @@ public static class DtlsServiceCollectionExtensions
     /// factory, time provider and configured options.
     /// </summary>
     /// <param name="services">The service collection.</param>
-    /// <returns>The service collection.</returns>
+    /// <returns>The same collection, for further calls.</returns>
     public static IServiceCollection AddDtls(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -31,7 +31,7 @@ public static class DtlsServiceCollectionExtensions
     /// <param name="services">The service collection.</param>
     /// <param name="name">The options' name.</param>
     /// <param name="configure">Configures the options.</param>
-    /// <returns>The service collection.</returns>
+    /// <returns>The same collection, for further calls.</returns>
     public static IServiceCollection AddDtlsClient(
         this IServiceCollection services,
         string name,
@@ -49,7 +49,7 @@ public static class DtlsServiceCollectionExtensions
     /// <param name="services">The service collection.</param>
     /// <param name="name">The options' name.</param>
     /// <param name="configure">Configures the options.</param>
-    /// <returns>The service collection.</returns>
+    /// <returns>The same collection, for further calls.</returns>
     public static IServiceCollection AddDtlsServer(
         this IServiceCollection services,
         string name,

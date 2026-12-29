@@ -3,7 +3,7 @@ using Dtls.Core.Wire;
 
 namespace Dtls.Core.Handshake;
 
-// A handshake message fragment as a record carries it (RFC 6347 §4.2.2): type, total length,
+// A handshake message fragment as a record carries it (RFC 6347 section 4.2.2): type, total length,
 // message_seq, and which bytes of the body this fragment holds. The body is a view of the record.
 internal readonly ref struct HandshakeFragment(
     HandshakeType type,

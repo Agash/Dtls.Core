@@ -19,12 +19,14 @@ namespace Dtls.Core;
 public interface IMobileDatagramTransport : IDatagramTransport
 {
     /// <summary>
-    /// Where the datagram most recently returned by <see cref="IDatagramTransport.ReceiveAsync"/> came
-    /// from; null before the first.
+    /// Gets where the datagram most recently returned by <see cref="IDatagramTransport.ReceiveAsync"/> came from;
+    /// null before the first.
     /// </summary>
     EndPoint? LastSender { get; }
 
-    /// <summary>Whether <see cref="LastSender"/> is somewhere else than where datagrams go.</summary>
+    /// <summary>
+    /// Gets a value indicating whether <see cref="LastSender"/> is somewhere else than where datagrams go.
+    /// </summary>
     bool LastSenderMoved { get; }
 
     /// <summary>Sends from now on to <see cref="LastSender"/>.</summary>

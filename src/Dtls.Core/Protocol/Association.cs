@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
@@ -218,7 +219,10 @@ internal sealed class Association : IDisposable
         if (data.Length > MaximumApplicationDataSize)
         {
             throw new ArgumentException(
-                $"{data.Length} bytes do not fit one record; at most {MaximumApplicationDataSize} are sent in one datagram.",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{data.Length} bytes do not fit one record; at most {MaximumApplicationDataSize} are sent in one datagram."
+                ),
                 nameof(data)
             );
         }
@@ -584,7 +588,7 @@ internal sealed class Association : IDisposable
             return;
         }
 
-        DtlsAlert alert = (DtlsAlert)description;
+        var alert = (DtlsAlert)description;
         if (alert == DtlsAlert.CloseNotify)
         {
             ClosedByPeer = true;

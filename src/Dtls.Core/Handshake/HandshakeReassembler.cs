@@ -1,7 +1,9 @@
+using System.Globalization;
+
 namespace Dtls.Core.Handshake;
 
 // Puts received fragments back together and hands out whole messages in message_seq order (RFC 6347
-// §4.2.3). Fragments may arrive in any order, overlap or repeat. Messages beyond a small window ahead
+// section 4.2.3). Fragments may arrive in any order, overlap or repeat. Messages beyond a small window ahead
 // are ignored rather than buffered, and none may exceed the size limit, so a peer cannot make this
 // hold unbounded memory.
 //
@@ -25,11 +27,14 @@ internal sealed class HandshakeReassembler(int maximumMessage)
     private readonly Dictionary<ushort, Coverage> _previousFlight = [];
     private bool _previousFlightSeen;
 
-    public ushort Next { get; private set; }
-
     // RFC 9147 section 7.1: whether a fragment arrived out of order since the last look, a later message
     // or not the next piece of the current one.
     private bool _outOfOrder;
+
+    public ushort Next { get; private set; }
+
+    // Whether part of a flight is held: a message started but not complete, or a later one waiting.
+    public bool HasPartial => _partial.Count > 0;
 
     public bool TakeOutOfOrder()
     {
@@ -37,9 +42,6 @@ internal sealed class HandshakeReassembler(int maximumMessage)
         _outOfOrder = false;
         return outOfOrder;
     }
-
-    // Whether part of a flight is held: a message started but not complete, or a later one waiting.
-    public bool HasPartial => _partial.Count > 0;
 
     // Starts reading at a message_seq, as a server does from the ClientHello that carried its cookie.
     public void Restart(ushort next)
@@ -86,7 +88,10 @@ internal sealed class HandshakeReassembler(int maximumMessage)
             throw new DtlsException(
                 DtlsAlert.HandshakeFailure,
                 isRemote: false,
-                $"A {fragment.Length}-byte handshake message exceeds the {maximumMessage}-byte limit."
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"A {fragment.Length}-byte handshake message exceeds the {maximumMessage}-byte limit."
+                )
             );
         }
 
@@ -124,6 +129,48 @@ internal sealed class HandshakeReassembler(int maximumMessage)
         return true;
     }
 
+    public bool TryDequeue(out HandshakeMessage message) => _complete.TryDequeue(out message);
+
+    // This side answered the flight delivered so far: from now on, a complete retransmission of that
+    // flight means the answer was lost.
+    public void FlightAnswered()
+    {
+        _previousFlight.Clear();
+        foreach ((ushort sequence, HandshakeType type, int length) in _delivered)
+        {
+            _previousFlight[sequence] = new Coverage(type, length);
+        }
+
+        _delivered.Clear();
+        _previousFlightSeen = false;
+    }
+
+    // Whether the peer has sent the whole answered flight again since the last call; the coverage
+    // starts over, so the next complete retransmission is recognised too.
+    public bool TakePreviousFlightRetransmitted()
+    {
+        if (!_previousFlightSeen)
+        {
+            return false;
+        }
+
+        _previousFlightSeen = false;
+        foreach (Coverage message in _previousFlight.Values)
+        {
+            if (!message.IsComplete)
+            {
+                return false;
+            }
+        }
+
+        foreach (Coverage message in _previousFlight.Values)
+        {
+            message.Reset();
+        }
+
+        return _previousFlight.Count > 0;
+    }
+
     // An authenticated fragment is the peer's, so it displaces whatever unauthenticated ones left here.
     private static bool AddAuthenticated(
         List<MessageAssembly> versions,
@@ -142,7 +189,7 @@ internal sealed class HandshakeReassembler(int maximumMessage)
             return false;
         }
 
-        // RFC 9147 §5.5: a retransmission may split a message differently but must not change it.
+        // RFC 9147 section 5.5: a retransmission may split a message differently but must not change it.
         return message.Fill(fragment.Offset, fragment.Body)
             ? true
             : throw DtlsException.IllegalParameter(
@@ -188,47 +235,5 @@ internal sealed class HandshakeReassembler(int maximumMessage)
         _ = added.Fill(fragment.Offset, fragment.Body);
         versions.Add(added);
         return true;
-    }
-
-    public bool TryDequeue(out HandshakeMessage message) => _complete.TryDequeue(out message);
-
-    // This side answered the flight delivered so far: from now on, a complete retransmission of that
-    // flight means the answer was lost.
-    public void FlightAnswered()
-    {
-        _previousFlight.Clear();
-        foreach ((ushort sequence, HandshakeType type, int length) in _delivered)
-        {
-            _previousFlight[sequence] = new Coverage(type, length);
-        }
-
-        _delivered.Clear();
-        _previousFlightSeen = false;
-    }
-
-    // Whether the peer has sent the whole answered flight again since the last call; the coverage
-    // starts over, so the next complete retransmission is recognised too.
-    public bool TakePreviousFlightRetransmitted()
-    {
-        if (!_previousFlightSeen)
-        {
-            return false;
-        }
-
-        _previousFlightSeen = false;
-        foreach (Coverage message in _previousFlight.Values)
-        {
-            if (!message.IsComplete)
-            {
-                return false;
-            }
-        }
-
-        foreach (Coverage message in _previousFlight.Values)
-        {
-            message.Reset();
-        }
-
-        return _previousFlight.Count > 0;
     }
 }

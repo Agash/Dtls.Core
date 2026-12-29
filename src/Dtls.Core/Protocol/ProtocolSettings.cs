@@ -10,8 +10,6 @@ namespace Dtls.Core.Protocol;
 // Everything the protocol engine needs, resolved once from a client's or a server's options.
 internal sealed class ProtocolSettings : IDisposable
 {
-    private readonly DtlsProtocols _enabled;
-
     private ProtocolSettings(
         DtlsConnectionOptions options,
         DtlsRole role,
@@ -20,7 +18,7 @@ internal sealed class ProtocolSettings : IDisposable
     )
     {
         Role = role;
-        _enabled = options.EnabledProtocols;
+        Protocols = options.EnabledProtocols;
         MaximumDatagramSize = options.MaximumDatagramSize;
         ConnectionIdLength = options.ConnectionIdLength;
         PeerAddressValidation = options.PeerAddressValidation;
@@ -48,14 +46,14 @@ internal sealed class ProtocolSettings : IDisposable
 
     // The versions enabled that have suites to use.
     public DtlsProtocols Protocols =>
-        (CipherSuites.IsEmpty ? DtlsProtocols.None : _enabled & DtlsProtocols.Dtls12)
-        | (CipherSuites13.IsEmpty ? DtlsProtocols.None : _enabled & DtlsProtocols.Dtls13);
+        (CipherSuites.IsEmpty ? DtlsProtocols.None : field & DtlsProtocols.Dtls12)
+        | (CipherSuites13.IsEmpty ? DtlsProtocols.None : field & DtlsProtocols.Dtls13);
 
-    public bool Allows12 => (Protocols & DtlsProtocols.Dtls12) != 0;
+    public bool Allows12 => Protocols.HasFlag(DtlsProtocols.Dtls12);
 
-    public bool Allows13 => (Protocols & DtlsProtocols.Dtls13) != 0;
+    public bool Allows13 => Protocols.HasFlag(DtlsProtocols.Dtls13);
 
-    public RemoteCertificateValidator Validator { get; private init; } = null!;
+    public required RemoteCertificateValidator Validator { get; init; }
 
     public bool ClientCertificateRequired { get; private init; }
 
@@ -94,13 +92,13 @@ internal sealed class ProtocolSettings : IDisposable
     // The defaults are the application's services, for what the options leave unset.
     public static ProtocolSettings ForClient(
         DtlsClientConnectionOptions options,
-        ILoggerFactory? defaultLoggerFactory = null,
-        TimeProvider? defaultTimeProvider = null
+        ILoggerFactory? defaultLoggerFactory,
+        TimeProvider? defaultTimeProvider
     )
     {
         options.Validate();
         SslClientAuthenticationOptions ssl = options.ClientAuthenticationOptions;
-        LocalCredential? credential = LocalCredential.From(
+        var credential = LocalCredential.From(
             ssl.ClientCertificateContext,
             FirstWithKey(ssl.ClientCertificates)
         );
@@ -129,12 +127,13 @@ internal sealed class ProtocolSettings : IDisposable
 
     public static ProtocolSettings ForServer(
         DtlsServerConnectionOptions options,
-        ILoggerFactory? defaultLoggerFactory = null,
-        TimeProvider? defaultTimeProvider = null
+        ILoggerFactory? defaultLoggerFactory,
+        TimeProvider? defaultTimeProvider
     )
     {
         options.Validate();
         SslServerAuthenticationOptions ssl = options.ServerAuthenticationOptions;
+        // ! Validate has checked that there is a certificate.
         LocalCredential credential = LocalCredential.From(
             ssl.ServerCertificateContext,
             ssl.ServerCertificate
@@ -184,6 +183,7 @@ internal sealed class ProtocolSettings : IDisposable
             ImmutableArray.CreateBuilder<CipherSuiteInfo>();
         foreach (TlsCipherSuite suite in requested.Distinct())
         {
+            // ! A server always has a credential.
             if (
                 CipherSuiteInfo.TryGet(suite, out CipherSuiteInfo info)
                 && info.IsSupported
@@ -198,6 +198,9 @@ internal sealed class ProtocolSettings : IDisposable
         return usable.ToImmutable();
     }
 
+    private static X509Certificate2? FirstWithKey(X509CertificateCollection? certificates) =>
+        certificates?.OfType<X509Certificate2>().FirstOrDefault(static c => c.HasPrivateKey);
+
     // Fails when no enabled version has a suite to use.
     private ProtocolSettings Checked() =>
         Protocols != DtlsProtocols.None
@@ -206,7 +209,4 @@ internal sealed class ProtocolSettings : IDisposable
                 "None of the cipher suites can be used with this certificate and these DTLS versions on this platform.",
                 "options"
             );
-
-    private static X509Certificate2? FirstWithKey(X509CertificateCollection? certificates) =>
-        certificates?.OfType<X509Certificate2>().FirstOrDefault(static c => c.HasPrivateKey);
 }

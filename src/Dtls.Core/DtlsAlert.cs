@@ -1,7 +1,7 @@
 namespace Dtls.Core;
 
-/// <summary>A TLS alert: why a connection was closed or refused (RFC 5246 §7.2, RFC 8446 §6).</summary>
-public enum DtlsAlert : byte
+/// <summary>A TLS alert: why a connection was closed or refused (RFC 5246 section 7.2, RFC 9846 section 6).</summary>
+public enum DtlsAlert
 {
     /// <summary>The sender is closing the connection in an orderly way.</summary>
     CloseNotify = 0,
@@ -69,11 +69,11 @@ public enum DtlsAlert : byte
     /// <summary>A DTLS 1.3 message lacks an extension it must carry.</summary>
     MissingExtension = 109,
 
-    /// <summary>A DTLS 1.3 server requires a certificate and the client sent none.</summary>
-    CertificateRequired = 116,
-
     /// <summary>An extension the peer should not have sent.</summary>
     UnsupportedExtension = 110,
+
+    /// <summary>A DTLS 1.3 server requires a certificate and the client sent none.</summary>
+    CertificateRequired = 116,
 
     /// <summary>No application protocol both sides accept.</summary>
     NoApplicationProtocol = 120,

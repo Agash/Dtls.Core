@@ -67,7 +67,7 @@ internal sealed class ClientHandshake13 : Handshake13
 
     private void ReceiveServerHello(HandshakeMessage message)
     {
-        ServerHello hello = ServerHello.Decode(message.Body);
+        var hello = ServerHello.Decode(message.Body);
         if (!hello.Extensions.TryGet(ExtensionType.KeyShare, out ReadOnlySpan<byte> share))
         {
             throw new DtlsException(
