@@ -7,6 +7,7 @@ namespace Dtls.Core.Tests;
 public sealed class ConnectionIdTests(TestContext testContext) : ConnectionTest(testContext)
 {
     private readonly ConcurrentQueue<byte[]> _toServer = new();
+    private volatile bool _silent;
 
     // Both ask for one: each side's protected records carry the CID the other asked for, which shows on
     // the wire as tls12_cid records (DTLS 1.2) or the unified header's C bit (DTLS 1.3).
@@ -139,10 +140,26 @@ public sealed class ConnectionIdTests(TestContext testContext) : ConnectionTest(
     {
         await using ConnectionPair pair = await ConnectWithIdsAsync(DtlsProtocols.Dtls13);
 
-        await pair.Client.RequestConnectionIdsAsync(4, Token);
-        await TalkAsync(pair);
+        Assert.AreEqual(4, await pair.Client.RequestConnectionIdsAsync(4, Token));
 
         Assert.AreEqual(4, pair.Client.SpareConnectionIds);
+    }
+
+    [TestMethod]
+    public async Task RequestedConnectionIds_WhenTheConnectionCloses_EndsTheWait()
+    {
+        await using ConnectionPair pair = await ConnectAsync(
+            new DatagramPair(toServer: (_, _) => !_silent),
+            DtlsProtocols.Dtls13,
+            AskForIds
+        );
+        await TalkAsync(pair);
+        _silent = true;
+        Task<int> request = pair.Client.RequestConnectionIdsAsync(1, Token).AsTask();
+
+        await pair.Client.CloseAsync(Token);
+
+        _ = await Assert.ThrowsExactlyAsync<DtlsException>(() => request);
     }
 
     // A KeyUpdate that comes up while a NewConnectionId is unacknowledged follows it; both complete.

@@ -71,6 +71,7 @@ public sealed class DtlsConnection : IAsyncDisposable
 
     // Waits for the client's answer to RequestClientCertificateAsync; null when none is due.
     private TaskCompletionSource<bool>? _clientCertificate;
+    private TaskCompletionSource<int>? _requestedIds;
     private Task _receiveLoop = Task.CompletedTask;
     private bool _disposed;
     private long _applicationDropped;
@@ -467,27 +468,36 @@ public sealed class DtlsConnection : IAsyncDisposable
 
     /// <summary>
     /// Asks the peer for spare connection IDs (DTLS 1.3 RequestConnectionId, RFC 9147 section 9), so this
-    /// side has one to switch to when its path changes. One request is outstanding at a time.
+    /// side has one to switch to when its path changes, and one for a peer's new address. One request is outstanding
+    /// at a time.
     /// </summary>
     /// <param name="count">How many, 1 to 255.</param>
-    /// <param name="cancellationToken">Cancels sending.</param>
-    /// <returns>A task that completes once the request is handed to the transport.</returns>
+    /// <param name="cancellationToken">Cancels the wait; the peer may still answer.</param>
+    /// <returns>How many spares the answer added. A peer may give fewer than asked for, or none.</returns>
     /// <exception cref="InvalidOperationException">
     /// The association is not DTLS 1.3 with connection IDs agreed, this side sends an empty one, or an
     /// earlier request is unanswered.
     /// </exception>
-    public async ValueTask RequestConnectionIdsAsync(
+    /// <exception cref="DtlsException">The connection has closed or failed.</exception>
+    public async ValueTask<int> RequestConnectionIdsAsync(
         int count,
         CancellationToken cancellationToken = default
     )
     {
+        Task<int> answer;
         lock (_lock)
         {
+            ThrowIfUnusable();
             _association.ConnectionIds.Request(count);
+            _requestedIds = new TaskCompletionSource<int>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            answer = _requestedIds.Task;
             Observe();
         }
 
         await FlushAsync(cancellationToken).ConfigureAwait(false);
+        return await answer.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -936,11 +946,18 @@ public sealed class DtlsConnection : IAsyncDisposable
                     _clientCertificate = null;
                 }
 
+                if (_association.ConnectionIds.Requested is { } added)
+                {
+                    _ = _requestedIds?.TrySetResult(added);
+                    _requestedIds = null;
+                }
+
                 if (_association.ClosedByPeer)
                 {
                     // DTLS 1.3 half-close: the peer sends nothing more.
                     _ = _received.Writer.TryComplete();
                     _ = _clientCertificate?.TrySetException(ClosedError());
+                    _ = _requestedIds?.TrySetException(ClosedError());
                 }
 
                 break;
@@ -949,6 +966,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                 Exception error = _association.Error!;
                 _ = _handshake.TrySetException(HandshakeError(error));
                 _ = _clientCertificate?.TrySetException(error);
+                _ = _requestedIds?.TrySetException(error);
                 _ = _received.Writer.TryComplete(error);
                 break;
             case AssociationState.Closed:
@@ -962,6 +980,7 @@ public sealed class DtlsConnection : IAsyncDisposable
                     )
                 );
                 _ = _clientCertificate?.TrySetException(ClosedError());
+                _ = _requestedIds?.TrySetException(ClosedError());
                 _ = _received.Writer.TryComplete();
                 break;
         }

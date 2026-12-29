@@ -46,6 +46,9 @@ internal sealed class ConnectionIds(HandshakeContext context, Func<int, byte[]> 
 
     public int Spares => _spares.Count;
 
+    // How many spares the peer's answer to the last request brought; null until it comes.
+    public int? Requested { get; private set; }
+
     // Both sides use the extension: the peer's records carry the ID offered, this side's the one the peer chose.
     public void Agree(byte[] remote)
     {
@@ -94,6 +97,7 @@ internal sealed class ConnectionIds(HandshakeContext context, Func<int, byte[]> 
         }
 
         _requestOutstanding = true;
+        Requested = null;
         context.Flights.Queue(HandshakeType.RequestConnectionId, writer =>
             writer.WriteUInt8((byte)count)
         );
@@ -134,16 +138,22 @@ internal sealed class ConnectionIds(HandshakeContext context, Func<int, byte[]> 
             throw DtlsException.IllegalParameter("a NewConnectionId");
         }
 
-        _requestOutstanding = false;
         if (usage == UseImmediately)
         {
             UseRemote(ids[0]);
             ids.RemoveAt(0);
         }
 
-        foreach (byte[] id in ids.Take(MaximumSpares - _spares.Count))
+        int before = _spares.Count;
+        foreach (byte[] id in ids.Take(MaximumSpares - before))
         {
             _spares.Enqueue(id);
+        }
+
+        if (_requestOutstanding)
+        {
+            _requestOutstanding = false;
+            Requested = _spares.Count - before;
         }
     }
 
