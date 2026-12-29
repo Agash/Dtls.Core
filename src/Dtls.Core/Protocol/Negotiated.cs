@@ -12,12 +12,15 @@ internal sealed class Negotiated : IDisposable
 
     public CipherSuiteInfo CipherSuite { get; set; }
 
-    // The group the key exchange ran on, once it has.
+    // The group the key exchange ran on, once it has; default for one with nothing but a pre-shared key.
     public DtlsNamedGroup Group { get; set; }
 
     public SrtpProtectionProfile? SrtpProfile { get; set; }
 
     public SslApplicationProtocol ApplicationProtocol { get; set; }
+
+    // The identity of the pre-shared key that authenticated both sides; null when certificates did.
+    public ReadOnlyMemory<byte>? PreSharedKeyIdentity { get; set; }
 
     public X509Certificate2? RemoteCertificate
     {

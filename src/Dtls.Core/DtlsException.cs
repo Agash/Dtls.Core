@@ -44,16 +44,22 @@ public sealed class DtlsException : IOException
     // once, as the peer needs to hear.
     internal bool MayBeForged =>
         IsMalformed
-        || Alert
-            is DtlsAlert.DecodeError
-                or DtlsAlert.UnexpectedMessage
-                or DtlsAlert.IllegalParameter
-                or DtlsAlert.DecryptError
-                or DtlsAlert.UnsupportedExtension
-                or DtlsAlert.MissingExtension;
+        || (
+            !IsFinal
+            && Alert
+                is DtlsAlert.DecodeError
+                    or DtlsAlert.UnexpectedMessage
+                    or DtlsAlert.IllegalParameter
+                    or DtlsAlert.DecryptError
+                    or DtlsAlert.UnsupportedExtension
+                    or DtlsAlert.MissingExtension
+        );
 
     // The message was malformed rather than refused on its merits.
     private bool IsMalformed { get; init; }
+
+    // The message is what the peer meant to send, whatever the alert suggests.
+    private bool IsFinal { get; init; }
 
     internal static DtlsException Decode(string what) =>
         new(DtlsAlert.DecodeError, isRemote: false, $"A message could not be decoded: {what}.");
@@ -69,6 +75,25 @@ public sealed class DtlsException : IOException
 
     internal static DtlsException DecryptError(string what) =>
         new(DtlsAlert.DecryptError, isRemote: false, $"Verification failed: {what}.");
+
+    // A ClientHello whose binder does not verify (RFC 9846 section 4.3.11). Either side has another key under that
+    // identity, which no retransmission mends, so the client has to hear of it.
+    internal static DtlsException WrongPreSharedKey() =>
+        new(
+            DtlsAlert.DecryptError,
+            isRemote: false,
+            "The client does not hold the pre-shared key it names."
+        )
+        {
+            IsFinal = true,
+        };
+
+    internal static DtlsException UnknownPreSharedKey() =>
+        new(
+            DtlsAlert.UnknownPskIdentity,
+            isRemote: false,
+            "The client names no pre-shared key this server knows, and the server has no certificate."
+        );
 
     // A certificate that does not even parse: bad_certificate on the wire (RFC 5246 section 7.2.2), but
     // a fault any corrupted or forged copy of the message causes.

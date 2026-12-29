@@ -10,12 +10,18 @@ namespace Dtls.Core.Protocol;
 internal abstract class Handshake13 : HandshakeFlow
 {
     // Takes the transcript of the hellos so far, for its own.
-    protected Handshake13(HandshakeContext context, CipherSuiteInfo suite, Transcript transcript)
+    protected Handshake13(
+        HandshakeContext context,
+        CipherSuiteInfo suite,
+        Transcript transcript,
+        Psk13? psk
+    )
         : base(context)
     {
         Transcript = transcript;
         Negotiated.CipherSuite = suite;
-        Secrets = new Secrets13(context);
+        Negotiated.PreSharedKeyIdentity = psk?.Identity;
+        Secrets = new Secrets13(context, psk is null ? [] : psk.Key.Span);
     }
 
     public override HandshakePosition Position

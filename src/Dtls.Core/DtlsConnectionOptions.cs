@@ -65,10 +65,19 @@ public abstract class DtlsConnectionOptions
 
     /// <summary>
     /// Gets or sets the cipher suites offered or accepted, most preferred first; null for the defaults (for DTLS 1.2
-    /// the ECDHE suites with AES-GCM, ChaCha20-Poly1305 and AES-CCM; for DTLS 1.3 the same ciphers). Suites Dtls.Core does not implement, the platform cannot run, or the certificate cannot
+    /// the ECDHE suites with AES-GCM, ChaCha20-Poly1305 and AES-CCM, those for pre-shared keys first when there are any;
+    /// for DTLS 1.3 the same ciphers). Suites Dtls.Core does not implement, the platform cannot run, or the certificate cannot
     /// sign for are left out.
     /// </summary>
     public IReadOnlyList<TlsCipherSuite>? CipherSuites { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether DTLS 1.3 uses a pre-shared key without an ephemeral key exchange when the
+    /// peer agrees to it (psk_ke, RFC 9846 section 4.3.9), which saves a constrained device the computation. Whoever
+    /// learns the key later can then read recorded connections. False by default, which never does. DTLS 1.2 does the
+    /// same with the <c>TLS_PSK_WITH_</c> suites, which are used only when <see cref="CipherSuites"/> names them.
+    /// </summary>
+    public bool UsePreSharedKeyAlone { get; set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether the extended master secret (RFC 7627) is required, which binds the

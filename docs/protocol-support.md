@@ -5,8 +5,8 @@
 | Area | DTLS 1.3 (RFC 9147) | DTLS 1.2 (RFC 6347) |
 | --- | --- | --- |
 | Key exchange | X25519MLKEM768 (RFC 10024) where the platform has ML-KEM; ECDHE on X25519, P-256, P-384 | ECDHE on X25519, P-256, P-384 |
-| Cipher suites | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, AES-128-CCM | ECDHE-ECDSA/RSA with AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305; ECDHE-ECDSA with AES-CCM, and AES-CCM-8 when named |
-| Authentication | X.509 certificates, both sides; ECDSA (curve-bound), RSA-PSS | X.509 certificates, both sides; ECDSA, RSA-PSS, RSA PKCS #1 |
+| Cipher suites | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, AES-128-CCM | ECDHE-ECDSA/RSA with AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305; ECDHE-ECDSA with AES-CCM, and AES-CCM-8 when named; ECDHE-PSK with AES-GCM, ChaCha20-Poly1305 and AES-128-CCM, and when named AES-128-CCM-8 and plain PSK |
+| Authentication | X.509 certificates, both sides; ECDSA (curve-bound), RSA-PSS; external pre-shared keys with ECDHE, or alone when both sides ask for it | X.509 certificates, both sides; ECDSA, RSA-PSS, RSA PKCS #1; pre-shared keys (RFC 4279), whose identity hint is ignored and never sent |
 | Address validation | Stateless HelloRetryRequest cookie | Stateless HelloVerifyRequest cookie |
 | Reliability | Flight retransmission with ACKs; fragmentation to the path MTU | Flight retransmission; fragmentation to the path MTU |
 | Path MTU | Lowered when the transport refuses a datagram as too large; flights that stay unanswered are tried in smaller fragments (RFC 9147 section 4.4) | The same |
@@ -19,7 +19,7 @@
 ## Not supported, deliberately
 
 - **0-RTT (early data).** DTLS makes replay of early data easy; it is not offered or accepted.
-- **Session resumption and PSK** and **raw public keys (RFC 7250)**: not yet.
+- **Session resumption** and **raw public keys (RFC 7250)**: not yet.
 - **DTLS 1.0**: deprecated by RFC 8996.
 - **Renegotiation and compression**: never negotiated.
 
@@ -32,7 +32,7 @@ feeds thousands of random and mutated datagrams during and after handshakes):
   belong to a readable epoch are dropped and counted. Unprotected handshake messages that are
   malformed, out of place or contradict what came before are dropped and the handshake waits for the
   genuine retransmission; only a well-formed negotiation that fails (no shared version, suite, group,
-  profile or application protocol, or a refused certificate) ends it. A handshake that then runs out
+  profile, application protocol or pre-shared key, or a refused certificate) ends it. A handshake that then runs out
   of time reports the last message it refused. A server that exchanges cookies answers such a
   ClientHello with the alert and goes on waiting until a client has proven its address, because the
   ClientHello may come from a forged one.
@@ -65,6 +65,10 @@ feeds thousands of random and mutated datagrams during and after handshakes):
   More than 128 requests end the connection with too_many_cids_requested.
 - **Records respect the peer's limit.** No protected record carries more plaintext than the peer's
   record_size_limit; a limit below 64 bytes is an illegal_parameter.
+
+- **A pre-shared key is proven before it is used.** A DTLS 1.3 server checks the binder of the one key it
+  chose, after the client has proven its address when cookies are exchanged, and looks at no more than 8
+  identities. A DTLS 1.2 handshake with another key fails to authenticate the client's Finished and times out.
 
 ## Closing
 

@@ -16,6 +16,13 @@ public sealed class DtlsClientConnectionOptions : DtlsConnectionOptions
     public SslClientAuthenticationOptions ClientAuthenticationOptions { get; set; } = new();
 
     /// <summary>
+    /// Gets or sets the pre-shared keys offered to the server, most preferred first; none by default. A server that
+    /// takes one is authenticated by it, without certificates. DTLS 1.3 offers every key at once, DTLS 1.2 can use only
+    /// the first. A server that takes none is authenticated by its certificate as ever, where <see cref="DtlsConnectionOptions.CipherSuites"/> allows it.
+    /// </summary>
+    public IReadOnlyList<DtlsPreSharedKey> PreSharedKeys { get; set; } = [];
+
+    /// <summary>
     /// Gets or sets a value indicating whether the first DTLS 1.3 message already carries a key share for the
     /// post-quantum group X25519MLKEM768 (RFC 10024), next to the X25519 one. The share takes that message into a
     /// second datagram, which some DTLS servers do not accept. False by default: the group is then only named, and a
@@ -28,5 +35,6 @@ public sealed class DtlsClientConnectionOptions : DtlsConnectionOptions
     {
         ValidateCommon();
         ArgumentNullException.ThrowIfNull(ClientAuthenticationOptions);
+        ArgumentNullException.ThrowIfNull(PreSharedKeys);
     }
 }

@@ -1,7 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
 using Dtls.Core.Crypto;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
+using Dtls.Core.Wire;
 
 namespace Dtls.Core.Protocol;
 
@@ -10,7 +12,7 @@ internal sealed class ClientHandshake12 : Handshake12
 {
     private CertificateRequest? _certificateRequest;
     private KeyShare? _keyShare;
-    private byte[] _premasterSecret = [];
+    private byte[] _ecdheSecret = [];
 
     // The ClientHello the server answers starts the transcript.
     public ClientHandshake12(HandshakeContext context, HandshakeMessage clientHello)
@@ -27,7 +29,7 @@ internal sealed class ClientHandshake12 : Handshake12
             case (HandshakeStep.ServerHello, HandshakeType.ServerHello):
                 ReceiveServerHello(ServerHello.Decode(message.Body));
                 Transcript.Add(message);
-                Step = HandshakeStep.ServerCertificate;
+                Step = UsesPsk ? HandshakeStep.ServerKeyExchange : HandshakeStep.ServerCertificate;
                 break;
             case (HandshakeStep.ServerCertificate, HandshakeType.Certificate):
                 var certificate = CertificateMessage.Decode(message.Body);
@@ -39,6 +41,20 @@ internal sealed class ClientHandshake12 : Handshake12
                 Context.AcceptCertificate(certificate.Chain);
                 Transcript.Add(message);
                 Step = HandshakeStep.ServerKeyExchange;
+                break;
+            case (HandshakeStep.ServerKeyExchange, HandshakeType.ServerKeyExchange) when UsesPsk:
+                var exchange = ServerKeyExchangePsk.Decode(
+                    message.Body,
+                    Negotiated.CipherSuite.Ephemeral
+                );
+                if (exchange.Parameters is { } parameters)
+                {
+                    AgreeOnSecret(parameters);
+                }
+
+                // No CertificateRequest follows: the key authenticates the client too (RFC 4279 section 2).
+                Transcript.Add(message);
+                Step = HandshakeStep.ServerHelloDone;
                 break;
             case (HandshakeStep.ServerKeyExchange, HandshakeType.ServerKeyExchange):
                 ReceiveServerKeyExchange(ServerKeyExchange.Decode(message.Body));
@@ -55,6 +71,9 @@ internal sealed class ClientHandshake12 : Handshake12
                     or HandshakeStep.ServerHelloDone,
                 HandshakeType.ServerHelloDone
             ):
+            case (HandshakeStep.ServerKeyExchange, HandshakeType.ServerHelloDone)
+                // A server without a hint sends no key exchange when there is no ECDHE either.
+                when UsesPsk && !Negotiated.CipherSuite.Ephemeral:
                 if (message.Body.Length != 0)
                 {
                     throw DtlsException.Decode("a ServerHelloDone with a body");
@@ -180,13 +199,6 @@ internal sealed class ClientHandshake12 : Handshake12
 
     private void ReceiveServerKeyExchange(ServerKeyExchange exchange)
     {
-        if (!KeyShare.IsSupported(exchange.Group))
-        {
-            throw DtlsException.IllegalParameter(
-                $"the server chose the group {exchange.Group}, which was not offered"
-            );
-        }
-
         if (!Signatures.Authenticates(exchange.Scheme, Negotiated.CipherSuite.Authentication))
         {
             throw DtlsException.IllegalParameter(
@@ -198,7 +210,7 @@ internal sealed class ClientHandshake12 : Handshake12
         [
             .. Context.ClientRandom,
             .. Context.ServerRandom,
-            .. exchange.SignedParameters(),
+            .. exchange.Parameters.ToArray(),
         ];
         // ! The certificate came before the key exchange.
         if (
@@ -213,10 +225,42 @@ internal sealed class ClientHandshake12 : Handshake12
             throw DtlsException.DecryptError("the server's key exchange signature");
         }
 
+        AgreeOnSecret(exchange.Parameters);
+    }
+
+    private void AgreeOnSecret(EcdhParameters parameters)
+    {
+        if (!KeyShare.IsSupported(parameters.Group))
+        {
+            throw DtlsException.IllegalParameter(
+                $"the server chose the group {parameters.Group}, which was not offered"
+            );
+        }
+
         _keyShare?.Dispose();
-        _keyShare = KeyShare.Create(exchange.Group);
-        _premasterSecret = _keyShare.DeriveSecret(exchange.PublicKey);
-        Negotiated.Group = exchange.Group;
+        _keyShare = KeyShare.Create(parameters.Group);
+        _ecdheSecret = _keyShare.DeriveSecret(parameters.PublicKey);
+        Negotiated.Group = parameters.Group;
+    }
+
+    // The client's key exchange and the premaster secret it leads to.
+    private (Action<WireWriter> Encode, byte[] PremasterSecret) KeyExchange()
+    {
+        byte[] publicKey = _keyShare?.PublicKey ?? [];
+        if (!UsesPsk)
+        {
+            return (new ClientKeyExchange(publicKey).Encode, _ecdheSecret);
+        }
+
+        // The suites with a pre-shared key are offered only with one.
+        DtlsPreSharedKey key = Settings.PreSharedKeys[0];
+        Negotiated.PreSharedKeyIdentity = key.Identity;
+        byte[] premasterSecret = KeySchedule.PremasterSecret(_ecdheSecret, key.Key.Span);
+        CryptographicOperations.ZeroMemory(_ecdheSecret);
+        return (
+            new ClientKeyExchangePsk(key.Identity.ToArray(), publicKey).Encode,
+            premasterSecret
+        );
     }
 
     // Flight 5: the client's certificate when asked for, its key share, the proof it holds the certificate's key, and
@@ -252,15 +296,9 @@ internal sealed class ClientHandshake12 : Handshake12
             );
         }
 
-        // ! The server's key exchange came before.
-        Add(
-            flight,
-            Context.Flights.Message(
-                HandshakeType.ClientKeyExchange,
-                new ClientKeyExchange(_keyShare!.PublicKey).Encode
-            )
-        );
-        Context.Writer.Install(DeriveKeys(_premasterSecret));
+        (Action<WireWriter> encode, byte[] premasterSecret) = KeyExchange();
+        Add(flight, Context.Flights.Message(HandshakeType.ClientKeyExchange, encode));
+        Context.Writer.Install(DeriveKeys(premasterSecret));
         if (credential is not null)
         {
             // ! There is a credential to send only for a request.

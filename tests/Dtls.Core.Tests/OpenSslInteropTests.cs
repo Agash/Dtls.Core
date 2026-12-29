@@ -13,6 +13,13 @@ namespace Dtls.Core.Tests;
 public sealed partial class OpenSslInteropTests(TestContext testContext) : InteropTest(testContext)
 {
     private const int KeyingMaterialLength = 56;
+    private const string PskIdentity = "sensor-7";
+    private const string PskHex = "000102030405060708090A0B0C0D0E0F1011121314151617";
+
+    private static readonly DtlsPreSharedKey _preSharedKey = new(
+        PskIdentity,
+        Convert.FromHexString(PskHex)
+    );
 
     // DTLS_OPENSSL when set, Homebrew's on macOS (whose /usr/bin/openssl is LibreSSL), and the PATH's otherwise.
     private static readonly string _openSsl = Environment.GetEnvironmentVariable("DTLS_OPENSSL")
@@ -95,6 +102,78 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         await AcceptAsync(_openSsl, certificates, options);
     }
 
+    // OpenSSL's server sends an identity hint only when told to.
+    [TestMethod]
+    [OSCondition(OperatingSystems.Linux | OperatingSystems.OSX)]
+    [DataRow("ECDHE-PSK-CHACHA20-POLY1305", false)]
+    [DataRow("ECDHE-PSK-CHACHA20-POLY1305", true)]
+    [DataRow("PSK-AES128-GCM-SHA256", false)]
+    [DataRow("PSK-AES256-GCM-SHA384", true)]
+    public async Task Connect_ToOpenSslServerWithPreSharedKey_AgreesOnKeys(string cipher, bool hint)
+    {
+        int port = Loopback.FreePort();
+        using var server = PeerProcess.Start(
+            Log,
+            _openSsl,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"s_server -dtls1_2 -accept 127.0.0.1:{port} -nocert -psk {PskHex} -psk_identity {PskIdentity} "
+                    + $"-cipher {cipher} {(hint ? "-psk_hint anyone" : "")} "
+                    + $"-keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
+            )
+        );
+        await server.WaitForAsync("ACCEPT", Token);
+
+        using var transport = UdpDatagramTransport.Connect(Loopback.At(port));
+        await using DtlsConnection connection = await ConnectAsync(
+            transport,
+            new DtlsClientConnectionOptions
+            {
+                PreSharedKeys = [_preSharedKey],
+                CipherSuites = PskSuites(),
+            }
+        );
+
+        await AssertSameKeysAsync(connection, server);
+        Assert.AreEqual(
+            cipher.StartsWith("PSK", StringComparison.Ordinal),
+            connection.NegotiatedGroup == default
+        );
+        await SendTextAsync(connection, "from-dtls\n");
+        await server.WaitForAsync("from-dtls", Token);
+    }
+
+    [TestMethod]
+    [DataRow("ECDHE-PSK-CHACHA20-POLY1305")]
+    [DataRow("PSK-AES128-GCM-SHA256")]
+    [DataRow("PSK-CHACHA20-POLY1305")]
+    public async Task Accept_FromOpenSslClientWithPreSharedKey_AgreesOnKeys(string cipher)
+    {
+        using ListeningTransport transport = new();
+        using var client = PeerProcess.Start(
+            Log,
+            _openSsl,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"s_client -dtls1_2 -connect 127.0.0.1:{transport.Port} -psk {PskHex} -psk_identity {PskIdentity} "
+                    + $"-cipher {cipher} -keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
+            )
+        );
+        await using DtlsConnection connection = await AcceptAsync(
+            transport,
+            new DtlsServerConnectionOptions
+            {
+                PreSharedKeySelector = static identity =>
+                    identity.Span.SequenceEqual(_preSharedKey.Identity.Span) ? _preSharedKey : null,
+                CipherSuites = PskSuites(),
+            }
+        );
+
+        await AssertSameKeysAsync(connection, client);
+        await SendTextAsync(connection, "to-openssl\n");
+        await client.WaitForAsync("to-openssl", Token);
+    }
+
     // macOS ships LibreSSL as /usr/bin/openssl. It has no extended master secret, which Dtls.Core requires
     // by default: the default refuses it, and a server that allows the older derivation interoperates.
     [TestMethod]
@@ -122,6 +201,12 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         options.RequireExtendedMasterSecret = false;
         await AcceptAsync(LibreSsl, certificates, options);
     }
+
+    private static TlsCipherSuite[] PskSuites() =>
+        [
+            .. Enum.GetValues<TlsCipherSuite>()
+                .Where(static s => s.ToString().Contains("PSK_", StringComparison.Ordinal)),
+        ];
 
     private static string? Homebrew() =>
         OperatingSystem.IsMacOS()
@@ -164,12 +249,17 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         SrtpProtectionProfile profile
     )
     {
-        string theirs = await peer.WaitForAsync(KeyingMaterial, Token);
         Assert.IsNotNull(connection.SrtpKeyingMaterial);
         Assert.AreEqual(profile, connection.SrtpKeyingMaterial.Profile);
 
         // RFC 9325 section 4.2.1: both sides prefer X25519.
         Assert.AreEqual(DtlsNamedGroup.X25519, connection.NegotiatedGroup);
-        Assert.AreEqual(theirs, Convert.ToHexString(Export(connection, KeyingMaterialLength)));
+        await AssertSameKeysAsync(connection, peer);
     }
+
+    private async Task AssertSameKeysAsync(DtlsConnection connection, PeerProcess peer) =>
+        Assert.AreEqual(
+            await peer.WaitForAsync(KeyingMaterial, Token),
+            Convert.ToHexString(Export(connection, KeyingMaterialLength))
+        );
 }

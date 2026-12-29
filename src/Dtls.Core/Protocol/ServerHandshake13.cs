@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Security.Cryptography;
 using Dtls.Core.Crypto;
 using Dtls.Core.Handshake;
@@ -8,23 +7,24 @@ namespace Dtls.Core.Protocol;
 
 // The server's side of a DTLS 1.3 handshake from the ClientHello it answers on (RFC 9147 section 5.7): ServerHello,
 // EncryptedExtensions, CertificateRequest, Certificate, CertificateVerify and Finished, then the client's flight,
-// which is acknowledged.
+// which is acknowledged. With a pre-shared key no certificate is sent or asked for (RFC 9846 sections 4.4.2 and 4.5.1).
 internal sealed class ServerHandshake13(
     HandshakeContext context,
     CipherSuiteInfo suite,
-    Transcript transcript
-) : Handshake13(context, suite, transcript)
+    Transcript transcript,
+    SelectedPsk? selected
+) : Handshake13(context, suite, transcript, selected?.Psk)
 {
-    // Answers the ClientHello, which is in the transcript, with this server's flight.
-    public void Answer(ClientHello hello, DtlsNamedGroup group, byte[] clientShare)
+    private bool RequestsCertificate => selected is null && Settings.ClientCertificateRequired;
+
+    // Answers the ClientHello, which is in the transcript, with this server's flight. There is no group and no share
+    // when a pre-shared key is used without a key exchange.
+    public void Answer(ClientHello hello, DtlsNamedGroup group, byte[]? clientShare)
     {
-        ImmutableArray<SignatureScheme> schemes = SignatureSchemes(hello.Extensions);
         Context.Extensions.Select(hello.Extensions);
         Context.PeerRandom = hello.Random;
-        SendServerFlight(hello, schemes, group, clientShare);
-        Step = Settings.ClientCertificateRequired
-            ? HandshakeStep.ClientCertificate
-            : HandshakeStep.Finished;
+        SendServerFlight(hello, group, clientShare);
+        Step = RequestsCertificate ? HandshakeStep.ClientCertificate : HandshakeStep.Finished;
     }
 
     public override HandshakeFlow Receive(HandshakeMessage message)
@@ -52,24 +52,31 @@ internal sealed class ServerHandshake13(
     }
 
     // ServerHello in epoch 0, the rest in epoch 2. Sent until the client's flight arrives.
-    private void SendServerFlight(
-        ClientHello hello,
-        ImmutableArray<SignatureScheme> schemes,
-        DtlsNamedGroup group,
-        byte[] clientShare
-    )
+    private void SendServerFlight(ClientHello hello, DtlsNamedGroup group, byte[]? clientShare)
     {
-        // ! A server always has a credential.
-        LocalCredential credential = Settings.Credential!;
-        SignatureScheme scheme = Signatures.Choose13(credential, schemes);
-        (byte[] serverShare, byte[] shared) = KeyExchange13.Answer(group, clientShare);
+        Extensions extensions = new Extensions().Add(
+            ExtensionType.SupportedVersions,
+            Messages13.SelectedVersion(ProtocolVersion.Dtls13)
+        );
+        byte[] shared = [];
+        if (clientShare is not null)
+        {
+            (byte[] serverShare, shared) = KeyExchange13.Answer(group, clientShare);
+            _ = extensions.Add(
+                ExtensionType.KeyShare,
+                Messages13.ServerKeyShare(group, serverShare)
+            );
+        }
+
+        if (selected is not null)
+        {
+            _ = extensions.Add(
+                ExtensionType.PreSharedKey,
+                Messages13.SelectedIdentity(selected.Index)
+            );
+        }
+
         Negotiated.Group = group;
-        Extensions extensions = new Extensions()
-            .Add(
-                ExtensionType.SupportedVersions,
-                Messages13.SelectedVersion(ProtocolVersion.Dtls13)
-            )
-            .Add(ExtensionType.KeyShare, Messages13.ServerKeyShare(group, serverShare));
         Context.Extensions.AnswerConnectionIds(extensions);
         HandshakeMessage serverHello = Context.Flights.Message(
             HandshakeType.ServerHello,
@@ -95,7 +102,7 @@ internal sealed class ServerHandshake13(
                 new EncryptedExtensions(encrypted).Encode
             )
         );
-        if (Settings.ClientCertificateRequired)
+        if (RequestsCertificate)
         {
             Extensions requested = new Extensions().Add(
                 ExtensionType.SignatureAlgorithms,
@@ -110,14 +117,26 @@ internal sealed class ServerHandshake13(
             );
         }
 
-        Add(
-            flight,
-            Context.Flights.Message(
-                HandshakeType.Certificate,
-                new Certificate13([], credential.Chain).Encode
-            )
-        );
-        Add(flight, CertificateVerify(credential, scheme));
+        if (selected is null)
+        {
+            // ! A handshake without a pre-shared key starts only with a certificate.
+            LocalCredential credential = Settings.Credential!;
+            Add(
+                flight,
+                Context.Flights.Message(
+                    HandshakeType.Certificate,
+                    new Certificate13([], credential.Chain).Encode
+                )
+            );
+            Add(
+                flight,
+                CertificateVerify(
+                    credential,
+                    Signatures.Choose13(credential, SignatureSchemes(hello.Extensions))
+                )
+            );
+        }
+
         Add(flight, Finished());
         Secrets.DeriveApplicationSecrets(TranscriptHash());
         Secrets.InstallApplicationWriteKeys();

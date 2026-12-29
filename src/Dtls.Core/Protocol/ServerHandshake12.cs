@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Dtls.Core.Crypto;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
@@ -20,6 +21,8 @@ internal sealed class ServerHandshake12 : Handshake12
     public ServerHandshake12(HandshakeContext context)
         : base(context) => Step = HandshakeStep.ClientHello;
 
+    private bool RequestsCertificate => Settings.ClientCertificateRequired && !UsesPsk;
+
     public override HandshakeFlow Receive(HandshakeMessage message)
     {
         switch (Step, message.Type)
@@ -29,7 +32,7 @@ internal sealed class ServerHandshake12 : Handshake12
                 Transcript.Add(message);
                 Context.Flights.NextSequence = message.MessageSeq;
                 SendServerHelloFlight(group);
-                Step = Settings.ClientCertificateRequired
+                Step = RequestsCertificate
                     ? HandshakeStep.ClientCertificate
                     : HandshakeStep.ClientKeyExchange;
                 break;
@@ -47,11 +50,9 @@ internal sealed class ServerHandshake12 : Handshake12
                 Step = HandshakeStep.ClientKeyExchange;
                 break;
             case (HandshakeStep.ClientKeyExchange, HandshakeType.ClientKeyExchange):
-                // ! This side sent its share before.
-                byte[] premasterSecret = _keyShare!.DeriveSecret(
-                    ClientKeyExchange.Decode(message.Body).PublicKey
-                );
-                Negotiated.Group = _keyShare.Group;
+                byte[] premasterSecret = UsesPsk
+                    ? ReceivePskKeyExchange(message.Body)
+                    : AgreeOnSecret(ClientKeyExchange.Decode(message.Body).PublicKey);
                 Transcript.Add(message);
                 _write?.Dispose();
                 _write = DeriveKeys(premasterSecret);
@@ -97,7 +98,28 @@ internal sealed class ServerHandshake12 : Handshake12
         _write?.Dispose();
     }
 
-    // Takes what this server uses of the client's offers; returns the group for the key exchange.
+    private byte[] AgreeOnSecret(byte[] publicKey)
+    {
+        // ! This side sent its share before.
+        Negotiated.Group = _keyShare!.Group;
+        return _keyShare.DeriveSecret(publicKey);
+    }
+
+    private byte[] ReceivePskKeyExchange(ReadOnlySpan<byte> body)
+    {
+        bool ephemeral = Negotiated.CipherSuite.Ephemeral;
+        var exchange = ClientKeyExchangePsk.Decode(body, ephemeral);
+        DtlsPreSharedKey key = Settings.PreSharedKeySelector?.Invoke(exchange.Identity)
+            ?? throw DtlsException.UnknownPreSharedKey();
+        byte[] ecdheSecret = ephemeral ? AgreeOnSecret(exchange.PublicKey) : [];
+        byte[] premasterSecret = KeySchedule.PremasterSecret(ecdheSecret, key.Key.Span);
+        CryptographicOperations.ZeroMemory(ecdheSecret);
+        Negotiated.PreSharedKeyIdentity = key.Identity;
+        return premasterSecret;
+    }
+
+    // Takes what this server uses of the client's offers; returns the group for the key exchange, default for a suite
+    // without one.
     private DtlsNamedGroup ReceiveClientHello(ClientHello hello)
     {
         // DTLS versions count down: a client whose highest version is above 0xFEFD offers only DTLS 1.0.
@@ -110,20 +132,6 @@ internal sealed class ServerHandshake12 : Handshake12
             );
         }
 
-        CipherSuiteInfo suite = Settings.CipherSuites.FirstOrDefault(s =>
-            hello.CipherSuites.Contains((ushort)s.Suite)
-        );
-        if (suite.Suite == default)
-        {
-            throw DtlsException.HandshakeFailure(
-                "the client offers no cipher suite this server uses"
-            );
-        }
-
-        Context.PeerRandom = hello.Random;
-        Negotiated.CipherSuite = suite;
-        CheckSecurityExtensions(hello);
-
         // A client that names no groups accepts any (RFC 8422 section 4); the server's preference decides.
         Extensions extensions = hello.Extensions;
         List<DtlsNamedGroup>? groups = extensions.TryGet(
@@ -135,20 +143,28 @@ internal sealed class ServerHandshake12 : Handshake12
         DtlsNamedGroup group = KeyShare.SupportedGroups.FirstOrDefault(g =>
             groups is null || groups.Contains(g)
         );
-        if (group == default)
+        CipherSuiteInfo suite = Settings.CipherSuites.FirstOrDefault(s =>
+            hello.CipherSuites.Contains((ushort)s.Suite) && (group != default || !s.Ephemeral)
+        );
+        if (suite.Suite == default)
         {
             throw DtlsException.HandshakeFailure(
-                "the client offers no elliptic curve group this server uses"
+                group == default
+                    ? "the client offers no elliptic curve group this server uses"
+                    : "the client offers no cipher suite this server uses"
             );
         }
 
+        Context.PeerRandom = hello.Random;
+        Negotiated.CipherSuite = suite;
+        CheckSecurityExtensions(hello);
         if (extensions.TryGet(ExtensionType.SignatureAlgorithms, out ReadOnlySpan<byte> schemes))
         {
             _signatureSchemes = HelloExtensions.ReadSignatureAlgorithms(schemes);
         }
 
         Context.Extensions.Select(extensions);
-        return group;
+        return suite.Ephemeral ? group : default;
     }
 
     private void CheckSecurityExtensions(ClientHello hello)
@@ -187,11 +203,9 @@ internal sealed class ServerHandshake12 : Handshake12
     }
 
     // Flight 4: ServerHello, Certificate, ServerKeyExchange, CertificateRequest when the client must authenticate, and
-    // ServerHelloDone.
+    // ServerHelloDone. With a pre-shared key no certificate is sent or asked for (RFC 4279 section 2).
     private void SendServerHelloFlight(DtlsNamedGroup group)
     {
-        // ! A server always has a credential.
-        LocalCredential credential = Settings.Credential!;
         Extensions extensions = new();
         if (_secureRenegotiation)
         {
@@ -227,15 +241,31 @@ internal sealed class ServerHandshake12 : Handshake12
                 ).Encode
             )
         );
-        Add(
-            flight,
-            Context.Flights.Message(
-                HandshakeType.Certificate,
-                new CertificateMessage(credential.Chain).Encode
-            )
-        );
-        Add(flight, KeyExchange(credential, group));
-        if (Settings.ClientCertificateRequired)
+        if (!UsesPsk)
+        {
+            // ! A suite authenticated by certificate is chosen only with one.
+            LocalCredential credential = Settings.Credential!;
+            Add(
+                flight,
+                Context.Flights.Message(
+                    HandshakeType.Certificate,
+                    new CertificateMessage(credential.Chain).Encode
+                )
+            );
+            Add(flight, SignedKeyExchange(credential, Offer(group)));
+        }
+        else if (Negotiated.CipherSuite.Ephemeral)
+        {
+            Add(
+                flight,
+                Context.Flights.Message(
+                    HandshakeType.ServerKeyExchange,
+                    new ServerKeyExchangePsk(Offer(group)).Encode
+                )
+            );
+        }
+
+        if (RequestsCertificate)
         {
             CertificateRequest request = new(
                 [ClientCertificateType.EcdsaSign, ClientCertificateType.RsaSign],
@@ -248,20 +278,27 @@ internal sealed class ServerHandshake12 : Handshake12
         Context.SendFlight(flight);
     }
 
-    private HandshakeMessage KeyExchange(LocalCredential credential, DtlsNamedGroup group)
+    private EcdhParameters Offer(DtlsNamedGroup group)
     {
         _keyShare?.Dispose();
         _keyShare = KeyShare.Create(group);
+        return new EcdhParameters(group, _keyShare.PublicKey);
+    }
+
+    private HandshakeMessage SignedKeyExchange(
+        LocalCredential credential,
+        EcdhParameters parameters
+    )
+    {
         SignatureScheme scheme = Signatures.Choose(credential, _signatureSchemes);
-        ServerKeyExchange unsigned = new(group, _keyShare.PublicKey, scheme, []);
         byte[] signature = Signatures.Sign(
             credential,
             scheme,
-            [.. Context.ClientRandom, .. Context.ServerRandom, .. unsigned.SignedParameters()]
+            [.. Context.ClientRandom, .. Context.ServerRandom, .. parameters.ToArray()]
         );
         return Context.Flights.Message(
             HandshakeType.ServerKeyExchange,
-            (unsigned with { Signature = signature }).Encode
+            new ServerKeyExchange(parameters, scheme, signature).Encode
         );
     }
 

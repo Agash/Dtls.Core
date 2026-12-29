@@ -5,8 +5,8 @@ using Dtls.Core.Records;
 namespace Dtls.Core.Crypto;
 
 // TLS 1.3's key schedule (RFC 9846 section 7.1) as DTLS 1.3 runs it: HKDF with the suite's hash, and every
-// label prefixed "dtls13" rather than "tls13 " (RFC 9147 section 5.9). Without a pre-shared key the early
-// secret is HKDF-Extract(0, 0); the ECDHE secret is mixed in for the handshake secret, and the master
+// label prefixed "dtls13" rather than "tls13 " (RFC 9147 section 5.9). The early secret
+// takes the pre-shared key, or zeros without one; the ECDHE secret is mixed in for the handshake secret, and the master
 // secret follows from it.
 internal sealed class KeySchedule13 : IDisposable
 {
@@ -17,13 +17,18 @@ internal sealed class KeySchedule13 : IDisposable
     private readonly string _prefix;
     private byte[] _secret;
 
-    public KeySchedule13(HashAlgorithmName hash, string prefix = DtlsPrefix)
+    public KeySchedule13(
+        HashAlgorithmName hash,
+        string prefix = DtlsPrefix,
+        ReadOnlySpan<byte> preSharedKey = default
+    )
     {
         _hash = hash;
         _prefix = prefix;
         HashLength = Prf.HashSize(hash);
         _secret = new byte[HashLength];
-        _ = HKDF.Extract(hash, new byte[HashLength], new byte[HashLength], _secret);
+        ReadOnlySpan<byte> ikm = preSharedKey.IsEmpty ? new byte[HashLength] : preSharedKey;
+        _ = HKDF.Extract(hash, ikm, new byte[HashLength], _secret);
     }
 
     public int HashLength { get; }
@@ -66,6 +71,28 @@ internal sealed class KeySchedule13 : IDisposable
         info[at++] = (byte)context.Length;
         context.CopyTo(info[at..]);
         HKDF.Expand(hash, secret, output, info);
+    }
+
+    // The binder that proves the client holds a pre-shared key (RFC 9846 section 4.3.11.2), over the transcript through
+    // the ClientHello's identities. The label keeps external keys and tickets apart.
+    public static byte[] Binder(
+        HashAlgorithmName hash,
+        string prefix,
+        ReadOnlySpan<byte> preSharedKey,
+        string label,
+        ReadOnlySpan<byte> transcriptHash
+    )
+    {
+        using KeySchedule13 schedule = new(hash, prefix, preSharedKey);
+        byte[] binderKey = schedule.DeriveSecret(label, CryptographicOperations.HashData(hash, []));
+        try
+        {
+            return VerifyData(hash, prefix, binderKey, transcriptHash);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(binderKey);
+        }
     }
 
     // The traffic keys of a traffic secret (RFC 9846 section 7.3, RFC 9147 section 4.2.3): write key, IV and the key

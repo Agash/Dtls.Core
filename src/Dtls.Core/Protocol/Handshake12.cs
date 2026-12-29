@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Dtls.Core.Crypto;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
 
@@ -22,6 +23,10 @@ internal abstract class Handshake12(HandshakeContext context) : HandshakeFlow(co
     protected HandshakeStep Step { get; set; }
 
     protected bool IsClient => Context.Role == DtlsRole.Client;
+
+    // A pre-shared key authenticates both sides, and no certificate is sent or asked for (RFC 4279 section 2).
+    protected bool UsesPsk =>
+        Negotiated.CipherSuite.Authentication == AuthenticationKind.PreSharedKey;
 
     protected Transcript Transcript { get; } = new();
 

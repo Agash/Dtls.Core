@@ -10,18 +10,21 @@ namespace Dtls.Core.Protocol;
 internal sealed class ClientHandshake13 : Handshake13
 {
     private readonly IReadOnlyList<KeyExchange13> _offers;
+    private readonly Psk13? _psk;
     private CertificateRequest13? _certificateRequest;
 
-    // The key exchanges offered stay the caller's.
+    // The key exchanges offered stay the caller's. The pre-shared key is the one the server took, null when it took none.
     public ClientHandshake13(
         HandshakeContext context,
         CipherSuiteInfo suite,
         Transcript transcript,
-        IReadOnlyList<KeyExchange13> offers
+        IReadOnlyList<KeyExchange13> offers,
+        Psk13? psk
     )
-        : base(context, suite, transcript)
+        : base(context, suite, transcript, psk)
     {
         _offers = offers;
+        _psk = psk;
         Step = HandshakeStep.ServerHello;
     }
 
@@ -36,7 +39,9 @@ internal sealed class ClientHandshake13 : Handshake13
             case (HandshakeStep.EncryptedExtensions, HandshakeType.EncryptedExtensions):
                 ReceiveEncryptedExtensions(EncryptedExtensions.Decode(message.Body).Extensions);
                 Record(message);
-                Step = HandshakeStep.CertificateRequestOrCertificate;
+                Step = _psk is null
+                    ? HandshakeStep.CertificateRequestOrCertificate
+                    : HandshakeStep.Finished;
                 break;
             case (HandshakeStep.CertificateRequestOrCertificate, HandshakeType.CertificateRequest)
                 when _certificateRequest is null:
@@ -68,7 +73,18 @@ internal sealed class ClientHandshake13 : Handshake13
     private void ReceiveServerHello(HandshakeMessage message)
     {
         var hello = ServerHello.Decode(message.Body);
-        if (!hello.Extensions.TryGet(ExtensionType.KeyShare, out ReadOnlySpan<byte> share))
+        byte[] shared = [];
+        if (hello.Extensions.TryGet(ExtensionType.KeyShare, out ReadOnlySpan<byte> share))
+        {
+            (DtlsNamedGroup group, byte[] key) = Messages13.ReadServerKeyShare(share);
+            KeyExchange13 exchange = _offers.FirstOrDefault(offer => offer.Group == group)
+                ?? throw DtlsException.IllegalParameter(
+                    "the server's key share is not for a group offered"
+                );
+            shared = exchange.Complete(key);
+            Negotiated.Group = group;
+        }
+        else if (_psk is null)
         {
             throw new DtlsException(
                 DtlsAlert.MissingExtension,
@@ -76,16 +92,16 @@ internal sealed class ClientHandshake13 : Handshake13
                 "The ServerHello has no key share."
             );
         }
-
-        (DtlsNamedGroup group, byte[] key) = Messages13.ReadServerKeyShare(share);
-        KeyExchange13 exchange = _offers.FirstOrDefault(offer => offer.Group == group)
-            ?? throw DtlsException.IllegalParameter(
-                "the server's key share is not for a group offered"
+        else if (!Settings.UsePskAlone)
+        {
+            // RFC 9846 section 4.3.11: required by the modes the client offered.
+            throw DtlsException.IllegalParameter(
+                "the server uses the pre-shared key without a key exchange, which was not offered"
             );
-        byte[] shared = exchange.Complete(key);
+        }
+
         Context.PeerRandom = hello.Random;
         Context.Extensions.AcceptConnectionIds(hello.Extensions);
-        Negotiated.Group = group;
         Record(message);
         Secrets.DeriveHandshakeSecrets(shared, TranscriptHash());
         CryptographicOperations.ZeroMemory(shared);

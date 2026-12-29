@@ -185,6 +185,38 @@ internal static class Messages13
         return cookie.Length > 0 ? cookie : throw DtlsException.Decode("an empty cookie");
     }
 
+    // psk_key_exchange_modes: PskKeyExchangeMode ke_modes<1..255>.
+    public static byte[] PskModes(params ReadOnlySpan<PskKeyExchangeMode> modes)
+    {
+        byte[] data = new byte[1 + modes.Length];
+        data[0] = (byte)modes.Length;
+        for (int i = 0; i < modes.Length; i++)
+        {
+            data[1 + i] = (byte)modes[i];
+        }
+
+        return data;
+    }
+
+    public static bool OffersPskMode(ReadOnlySpan<byte> data, PskKeyExchangeMode mode)
+    {
+        WireReader reader = new(data);
+        ReadOnlySpan<byte> modes = reader.ReadVector8();
+        reader.ExpectEnd();
+        return modes.Contains((byte)mode);
+    }
+
+    // pre_shared_key in a ServerHello: the index of the identity chosen.
+    public static byte[] SelectedIdentity(int index) => [(byte)(index >> 8), (byte)index];
+
+    public static int ReadSelectedIdentity(ReadOnlySpan<byte> data)
+    {
+        WireReader reader = new(data);
+        int index = reader.ReadUInt16();
+        reader.ExpectEnd();
+        return index;
+    }
+
     // The content CertificateVerify signs: 64 spaces, the context string, a zero and the transcript hash.
     public static byte[] SignedContent(bool server, ReadOnlySpan<byte> transcriptHash)
     {

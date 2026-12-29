@@ -44,6 +44,22 @@ internal sealed class Transcript : IDisposable
         Length += 4 + body.Length;
     }
 
+    // The hash with a DTLS 1.3 message added that lacks its last bytes, though its length counts them: what a pre-shared
+    // key's binder covers (RFC 9846 section 4.3.11.2).
+    public byte[] HashWithPartial(
+        HashAlgorithmName algorithm,
+        HandshakeType type,
+        ReadOnlySpan<byte> body,
+        int without
+    )
+    {
+        int length = Length;
+        Add13(type, body);
+        byte[] hash = CryptographicOperations.HashData(algorithm, Bytes[..^without]);
+        Length = length;
+        return hash;
+    }
+
     // Another transcript that starts with the same messages.
     public Transcript Copy()
     {

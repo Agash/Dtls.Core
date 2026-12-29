@@ -1,6 +1,8 @@
+using System.Collections.Immutable;
 using Dtls.Core.Crypto;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
+using Dtls.Core.Wire;
 
 namespace Dtls.Core.Protocol;
 
@@ -12,6 +14,14 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
     // The hellos as DTLS 1.3 hashes them: DTLS 1.2's transcript starts with the last ClientHello alone.
     private readonly Transcript _hellos = new();
     private readonly List<KeyExchange13> _offers = [];
+
+    // The pre-shared keys offered in DTLS 1.3, in the order they are named.
+    private ImmutableArray<Psk13> _psks =
+    [
+        .. context
+            .Settings.PreSharedKeys.Select(Psk13.From)
+            .Where(psk => context.Settings.CipherSuites13.Any(s => s.PrfHash == psk.Hash)),
+    ];
     private HandshakeMessage _clientHello;
     private byte[] _cookie12 = [];
     private byte[] _cookie13 = [];
@@ -26,6 +36,8 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
             OfferKeyExchanges();
         }
 
+        Extensions extensions = Offers();
+        OfferedPsks? psks = OfferPsks(extensions);
         ClientHello hello = new(
             Context.LocalRandom,
             [],
@@ -38,9 +50,14 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
                     (ushort)s.Suite
                 ),
             ],
-            Offers()
+            extensions
         );
         _clientHello = Context.Flights.Message(HandshakeType.ClientHello, hello.Encode);
+        if (psks is not null)
+        {
+            Bind(psks, _clientHello.Body);
+        }
+
         _hellos.Add13(_clientHello.Type, _clientHello.Body);
         Flight flight = new();
         flight.AddMessage(0, _clientHello);
@@ -124,11 +141,73 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
         return extensions;
     }
 
+    // Names the pre-shared keys in the last extension (RFC 9846 section 4.3.11), with room for their binders.
+    private OfferedPsks? OfferPsks(Extensions extensions)
+    {
+        if (!Settings.Allows13 || _psks.IsEmpty)
+        {
+            return null;
+        }
+
+        OfferedPsks offered = new(
+            [.. _psks.Select(static psk => new PskIdentity(psk.Identity.ToArray(), 0))],
+            [.. _psks.Select(static psk => new byte[Prf.HashSize(psk.Hash)])]
+        );
+        _ = extensions
+            .Add(
+                ExtensionType.PskKeyExchangeModes,
+                Settings.UsePskAlone
+                    ? Messages13.PskModes(
+                        PskKeyExchangeMode.KeyOnly,
+                        PskKeyExchangeMode.KeyExchange
+                    )
+                    : Messages13.PskModes(PskKeyExchangeMode.KeyExchange)
+            )
+            .Add(ExtensionType.PreSharedKey, offered.ToArray());
+        return offered;
+    }
+
+    // Fills in the binders, which cover the hellos so far and this one up to them.
+    private void Bind(OfferedPsks psks, byte[] clientHello)
+    {
+        int length = psks.BindersLength;
+        WireWriter binders = new(length);
+        (
+            psks with
+            {
+                Binders = [.. _psks.Select(psk => psk.Binder(_hellos, clientHello, length))],
+            }
+        ).WriteBinders(binders);
+        binders.Written.CopyTo(clientHello.AsSpan(^length..));
+    }
+
+    // The key the server took, null when it took none.
+    private Psk13? SelectedPsk(ServerHello hello, CipherSuiteInfo suite)
+    {
+        if (!hello.Extensions.TryGet(ExtensionType.PreSharedKey, out ReadOnlySpan<byte> selected))
+        {
+            return null;
+        }
+
+        int index = Messages13.ReadSelectedIdentity(selected);
+        return index < _psks.Length && _psks[index].Hash == suite.PrfHash
+            ? _psks[index]
+            : throw DtlsException.IllegalParameter(
+                "the server took a pre-shared key that was not offered for its cipher suite"
+            );
+    }
+
     // The shares of the first ClientHello: the most preferred ECDHE group. A share for X25519MLKEM768 is 1216 bytes and
     // takes the ClientHello into a second datagram, so without the setting the group is only named, and a server that
-    // wants it asks (RFC 9846 section 4.3.8).
+    // wants it asks (RFC 9846 section 4.3.8). So does one that will not use a pre-shared key alone, which leaves nothing
+    // to compute for one that will.
     private void OfferKeyExchanges()
     {
+        if (Settings.UsePskAlone && !_psks.IsEmpty)
+        {
+            return;
+        }
+
         if (
             Settings.SendPostQuantumKeyShare
             && KeyExchange13.IsSupported(DtlsNamedGroup.X25519MLKem768)
@@ -210,7 +289,14 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
 
         return Continue(
             DtlsProtocols.Dtls13,
-            () => new ClientHandshake13(Context, chosen, _hellos.Copy(), _offers),
+            () =>
+                new ClientHandshake13(
+                    Context,
+                    chosen,
+                    _hellos.Copy(),
+                    _offers,
+                    SelectedPsk(hello, chosen)
+                ),
             message
         );
     }
@@ -224,15 +310,16 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
     )
     {
         Context.SelectVersion(version);
-        HandshakeFlow next = handshake();
+        HandshakeFlow? next = null;
         try
         {
+            next = handshake();
             return next.Receive(serverHello);
         }
         catch
         {
             Negotiated.Version = DtlsProtocols.None;
-            next.Dispose();
+            next?.Dispose();
             throw;
         }
     }
@@ -262,6 +349,8 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
                     true,
                 ExtensionType.ConnectionId or ExtensionType.ReturnRoutabilityCheck =>
                     Context.Extensions.WasOffered(type),
+                ExtensionType.PreSharedKey => !_psks.IsEmpty
+                    && !hello.Random.AsSpan().SequenceEqual(Messages13.HelloRetryRequestRandom),
                 _ => false,
             };
             if (!allowed)
@@ -320,6 +409,8 @@ internal sealed class ClientStart(HandshakeContext context) : HandshakeFlow(cont
             _offers.Add(KeyExchange13.Offer(group));
         }
 
+        // Keys for another hash can no longer be used (RFC 9846 section 4.2.4).
+        _psks = _psks.RemoveAll(psk => psk.Hash != suite.PrfHash);
         _retried = suite;
         _cookie13 = cookie;
         _hellos.ReplaceWithMessageHash(suite.PrfHash);

@@ -9,7 +9,7 @@ namespace Dtls.Core.Tests;
 
 // Handshakes with wolfSSL's example client and server, which speak DTLS 1.3 (few implementations do)
 // as well as 1.2. DTLS_WOLFSSL_EXAMPLES names wolfSSL's examples directory, built with --enable-dtls13
-// --enable-srtp --enable-dtlscid --enable-aesccm; without it the tests are inconclusive. Each side authenticates the
+// --enable-srtp --enable-dtlscid --enable-aesccm --enable-psk; without it the tests are inconclusive. Each side authenticates the
 // other: wolfSSL trusts the peer's self-signed certificate as its CA.
 [TestClass]
 [TestCategory("Interop")]
@@ -172,6 +172,91 @@ public sealed partial class WolfSslInteropTests(TestContext testContext) : Inter
         AcceptAsync($"-v {version} --cid {WolfSslCid}", AskForConnectionIds, connection =>
             AssertConnectionIds(connection, expected)
         );
+
+    // wolfSSL's examples have one identity built in, with one key for DTLS 1.3 and another for DTLS 1.2. In DTLS 1.3
+    // theirs goes with the hash of the cipher suite named; -K takes the key without a key exchange.
+    [TestMethod]
+    [DataRow(Only13, "TLS13-AES256-GCM-SHA384", false)]
+    [DataRow(Only13, "TLS13-AES128-GCM-SHA256", false)]
+    [DataRow(Only13, "TLS13-AES128-GCM-SHA256", true)]
+    [DataRow(Only12, "ECDHE-PSK-AES128-GCM-SHA256", false)]
+    [DataRow(Only12, "PSK-CHACHA20-POLY1305", true)]
+    public Task Connect_ToWolfSslServerWithPreSharedKey_AgreesOnKeys(
+        string version,
+        string cipher,
+        bool alone
+    )
+    {
+        DtlsPreSharedKey key = PreSharedKey(version, cipher);
+        return ConnectAsync(
+            $"-v {version} -l {cipher} -s {(alone && version == Only13 ? "-K" : "")}",
+            options =>
+            {
+                options.EnabledProtocols = Both;
+                options.PreSharedKeys = [key];
+                options.UsePreSharedKeyAlone = alone;
+                options.CipherSuites = PreSharedKeySuites();
+            },
+            connection => AssertPreSharedKey(connection, alone)
+        );
+    }
+
+    [TestMethod]
+    [DataRow(Only13, "TLS13-AES256-GCM-SHA384", false, true)]
+    [DataRow(Only13, "TLS13-AES128-GCM-SHA256", false, false)]
+    [DataRow(Only13, "TLS13-AES128-GCM-SHA256", true, true)]
+    [DataRow(Only12, "ECDHE-PSK-AES128-GCM-SHA256", false, true)]
+    [DataRow(Only12, "PSK-CHACHA20-POLY1305", true, true)]
+    public Task Accept_FromWolfSslClientWithPreSharedKey_AgreesOnKeys(
+        string version,
+        string cipher,
+        bool alone,
+        bool cookieExchange
+    )
+    {
+        DtlsPreSharedKey key = PreSharedKey(version, cipher);
+        return AcceptAsync(
+            $"-v {version} -l {cipher} -s {(alone && version == Only13 ? "-K" : "")}",
+            options =>
+            {
+                options.EnabledProtocols = Both;
+                options.PreSharedKeySelector = identity =>
+                    identity.Span.StartsWith(key.Identity.Span) ? key : null;
+                options.UsePreSharedKeyAlone = alone;
+                options.CipherSuites = PreSharedKeySuites();
+                options.CookieExchange = cookieExchange;
+            },
+            connection => AssertPreSharedKey(connection, alone)
+        );
+    }
+
+    private static DtlsPreSharedKey PreSharedKey(string version, string cipher) =>
+        new(
+            "Client_identity",
+            version == Only13
+                ? Convert.FromHexString(string.Concat(Enumerable.Repeat("0123456789ABCDEF", 4)))
+                : [0x1A, 0x2B, 0x3C, 0x4D]
+        )
+        {
+            HashAlgorithm = cipher.EndsWith("SHA384", StringComparison.Ordinal)
+                ? HashAlgorithmName.SHA384
+                : HashAlgorithmName.SHA256,
+        };
+
+    private static TlsCipherSuite[] PreSharedKeySuites() =>
+        [
+            TlsCipherSuite.TLS_AES_128_GCM_SHA256,
+            TlsCipherSuite.TLS_AES_256_GCM_SHA384,
+            TlsCipherSuite.TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256,
+            TlsCipherSuite.TLS_PSK_WITH_CHACHA20_POLY1305_SHA256,
+        ];
+
+    private static void AssertPreSharedKey(DtlsConnection connection, bool alone)
+    {
+        Assert.IsNotNull(connection.PreSharedKeyIdentity);
+        Assert.IsNull(connection.RemoteCertificate);
+        Assert.AreEqual(alone, connection.NegotiatedGroup == default);
+    }
 
     private static void AskForConnectionIds(DtlsConnectionOptions options)
     {

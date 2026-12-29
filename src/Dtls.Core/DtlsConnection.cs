@@ -92,7 +92,16 @@ public sealed class DtlsConnection : IAsyncDisposable
     /// <remarks>It is raised on the thread that made the change, which a handler must not hold up.</remarks>
     public event EventHandler? MaximumApplicationDataSizeChanged;
 
-    /// <summary>Gets the peer's certificate, which the handshake validated.</summary>
+    /// <summary>
+    /// Gets the identity of the pre-shared key that authenticated both sides, by which a server knows its client; null
+    /// when they were authenticated by certificate.
+    /// </summary>
+    public ReadOnlyMemory<byte>? PreSharedKeyIdentity =>
+        _association.Negotiated.PreSharedKeyIdentity;
+
+    /// <summary>
+    /// Gets the peer's certificate, which the handshake validated; null when a pre-shared key authenticated the peer.
+    /// </summary>
     public X509Certificate2? RemoteCertificate => _association.Negotiated.RemoteCertificate;
 
     /// <summary>Gets the DTLS version the handshake settled on.</summary>
@@ -101,7 +110,7 @@ public sealed class DtlsConnection : IAsyncDisposable
     /// <summary>Gets the cipher suite the handshake chose.</summary>
     public TlsCipherSuite NegotiatedCipherSuite => _association.Negotiated.CipherSuite.Suite;
 
-    /// <summary>Gets the group the key exchange ran on.</summary>
+    /// <summary>Gets the group the key exchange ran on; 0 when a pre-shared key was used without one.</summary>
     public DtlsNamedGroup NegotiatedGroup => _association.Negotiated.Group;
 
     /// <summary>Gets the application protocol ALPN chose; default when none was negotiated.</summary>

@@ -29,6 +29,7 @@ internal sealed class ProtocolSettings : IDisposable
         ReceiveQueueCapacity = options.ReceiveQueueCapacity;
         ReceiveQueueFullMode = options.ReceiveQueueFullMode;
         RequireExtendedMasterSecret = options.RequireExtendedMasterSecret;
+        UsePskAlone = options.UsePreSharedKeyAlone;
         SrtpProfiles = [.. options.SrtpProtectionProfiles.Distinct()];
         TimeProvider = options.TimeProvider ?? defaultTimeProvider ?? TimeProvider.System;
         LoggerFactory = options.LoggerFactory ?? defaultLoggerFactory ?? NullLoggerFactory.Instance;
@@ -37,6 +38,19 @@ internal sealed class ProtocolSettings : IDisposable
     public DtlsRole Role { get; }
 
     public LocalCredential? Credential { get; private init; }
+
+    // The keys a client offers.
+    public ImmutableArray<DtlsPreSharedKey> PreSharedKeys { get; private init; } = [];
+
+    // How a server finds the key a client names; null when it takes none.
+    public Func<ReadOnlyMemory<byte>, DtlsPreSharedKey?>? PreSharedKeySelector
+    {
+        get;
+        private init;
+    }
+
+    // DTLS 1.3 uses a pre-shared key without an ephemeral key exchange when the peer agrees.
+    public bool UsePskAlone { get; }
 
     // The DTLS 1.2 suites.
     public ImmutableArray<CipherSuiteInfo> CipherSuites { get; private init; }
@@ -102,6 +116,7 @@ internal sealed class ProtocolSettings : IDisposable
             ssl.ClientCertificateContext,
             FirstWithKey(ssl.ClientCertificates)
         );
+        bool psk = options.PreSharedKeys.Count > 0;
 
         return new ProtocolSettings(
             options,
@@ -111,8 +126,9 @@ internal sealed class ProtocolSettings : IDisposable
         )
         {
             Credential = credential,
-            CipherSuites = Usable(Requested(options), credential, client: true, tls13: false),
-            CipherSuites13 = Usable(Requested(options), credential, client: true, tls13: true),
+            PreSharedKeys = [.. options.PreSharedKeys],
+            CipherSuites = Usable(options, psk, tls13: false, static _ => true),
+            CipherSuites13 = Usable(options, psk, tls13: true, static _ => true),
             Validator = new RemoteCertificateValidator(
                 ssl.RemoteCertificateValidationCallback,
                 ssl.CertificateChainPolicy,
@@ -133,11 +149,8 @@ internal sealed class ProtocolSettings : IDisposable
     {
         options.Validate();
         SslServerAuthenticationOptions ssl = options.ServerAuthenticationOptions;
-        // ! Validate has checked that there is a certificate.
-        LocalCredential credential = LocalCredential.From(
-            ssl.ServerCertificateContext,
-            ssl.ServerCertificate
-        )!;
+        var credential = LocalCredential.From(ssl.ServerCertificateContext, ssl.ServerCertificate);
+        bool psk = options.PreSharedKeySelector is not null;
 
         return new ProtocolSettings(
             options,
@@ -147,8 +160,11 @@ internal sealed class ProtocolSettings : IDisposable
         )
         {
             Credential = credential,
-            CipherSuites = Usable(Requested(options), credential, client: false, tls13: false),
-            CipherSuites13 = Usable(Requested(options), credential, client: false, tls13: true),
+            PreSharedKeySelector = options.PreSharedKeySelector,
+            CipherSuites = Usable(options, psk, tls13: false, authentication =>
+                authentication == credential?.Authentication
+            ),
+            CipherSuites13 = Usable(options, psk, tls13: true, static _ => true),
             Validator = new RemoteCertificateValidator(
                 ssl.RemoteCertificateValidationCallback,
                 ssl.CertificateChainPolicy,
@@ -164,31 +180,39 @@ internal sealed class ProtocolSettings : IDisposable
 
     public void Dispose() => Credential?.Dispose();
 
-    private static ImmutableArray<TlsCipherSuite> Requested(DtlsConnectionOptions options) =>
-        options.CipherSuites is { } suites
-            ? [.. suites]
-            : [.. CipherSuiteInfo.Default13, .. CipherSuiteInfo.Default];
-
-    // The suites of one version this side can use: implemented, run by the platform, and (for a DTLS 1.2
-    // server, which signs the key exchange) matching the certificate's key. A client offers both
-    // authentications: the server's certificate decides. DTLS 1.3 suites name no authentication.
+    // The suites of one version this side can use: implemented, run by the platform, and in DTLS 1.2, where a suite names
+    // what authenticates the server, authenticated by something there is. A client offers both kinds of certificate, as
+    // the server's decides. DTLS 1.3 suites name no authentication.
     private static ImmutableArray<CipherSuiteInfo> Usable(
-        ImmutableArray<TlsCipherSuite> requested,
-        LocalCredential? credential,
-        bool client,
-        bool tls13
+        DtlsConnectionOptions options,
+        bool preSharedKeys,
+        bool tls13,
+        Func<AuthenticationKind, bool> usesCertificate
     )
     {
+        IEnumerable<TlsCipherSuite> requested = options.CipherSuites
+            ??
+            [
+                .. CipherSuiteInfo.Default13,
+                .. CipherSuiteInfo.DefaultPreSharedKey,
+                .. CipherSuiteInfo.Default,
+            ];
         ImmutableArray<CipherSuiteInfo>.Builder usable =
             ImmutableArray.CreateBuilder<CipherSuiteInfo>();
         foreach (TlsCipherSuite suite in requested.Distinct())
         {
-            // ! A server always has a credential.
             if (
                 CipherSuiteInfo.TryGet(suite, out CipherSuiteInfo info)
                 && info.IsSupported
                 && info.Tls13 == tls13
-                && (client || tls13 || info.Authentication == credential!.Authentication)
+                && (
+                    tls13
+                    || (
+                        info.Authentication == AuthenticationKind.PreSharedKey
+                            ? preSharedKeys
+                            : usesCertificate(info.Authentication)
+                    )
+                )
             )
             {
                 usable.Add(info);
@@ -206,7 +230,7 @@ internal sealed class ProtocolSettings : IDisposable
         Protocols != DtlsProtocols.None
             ? this
             : throw new ArgumentException(
-                "None of the cipher suites can be used with this certificate and these DTLS versions on this platform.",
+                "None of the cipher suites can be used with this certificate or pre-shared key and these DTLS versions on this platform.",
                 "options"
             );
 }

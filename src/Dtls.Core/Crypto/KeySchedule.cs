@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Dtls.Core.Records;
 
@@ -9,6 +10,23 @@ internal static class KeySchedule
 {
     public const int MasterSecretLength = 48;
     public const int VerifyDataLength = 12;
+
+    // The premaster secret of the suites with a pre-shared key: the ECDHE secret (RFC 5489 section 2), or as many zeros
+    // as the key has bytes when there is none (RFC 4279 section 2), then the key, each behind its length.
+    public static byte[] PremasterSecret(
+        ReadOnlySpan<byte> ecdheSecret,
+        ReadOnlySpan<byte> preSharedKey
+    )
+    {
+        int otherLength = ecdheSecret.IsEmpty ? preSharedKey.Length : ecdheSecret.Length;
+        byte[] secret = new byte[2 + otherLength + 2 + preSharedKey.Length];
+        BinaryPrimitives.WriteUInt16BigEndian(secret, (ushort)otherLength);
+        ecdheSecret.CopyTo(secret.AsSpan(2));
+        Span<byte> key = secret.AsSpan(2 + otherLength);
+        BinaryPrimitives.WriteUInt16BigEndian(key, (ushort)preSharedKey.Length);
+        preSharedKey.CopyTo(key[2..]);
+        return secret;
+    }
 
     // With the extended master secret the secret is bound to the whole handshake up to the client's
     // key exchange (its session hash), not just the two randoms.

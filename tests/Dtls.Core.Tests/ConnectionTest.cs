@@ -20,17 +20,29 @@ public abstract class ConnectionTest(TestContext testContext)
         }
     }
 
-    // Both sides agreed on the same parameters and keys.
+    // Both sides agreed on the same parameters and keys, and on each other's certificate.
     private protected static void AssertAgree(ConnectionPair pair)
+    {
+        AssertSameKeys(pair);
+        Assert.IsNotNull(pair.Client.RemoteCertificate);
+        Assert.IsNotNull(pair.Server.RemoteCertificate);
+        Assert.AreEqual(
+            pair.Certificates.Server.Thumbprint,
+            pair.Client.RemoteCertificate.Thumbprint
+        );
+        Assert.AreEqual(
+            pair.Certificates.Client.Thumbprint,
+            pair.Server.RemoteCertificate.Thumbprint
+        );
+    }
+
+    // Both sides agreed on the same parameters and keys.
+    private protected static void AssertSameKeys(ConnectionPair pair)
     {
         (DtlsConnection client, DtlsConnection server) = (pair.Client, pair.Server);
         Assert.AreEqual(client.NegotiatedProtocol, server.NegotiatedProtocol);
         Assert.AreEqual(client.NegotiatedCipherSuite, server.NegotiatedCipherSuite);
         Assert.AreEqual(client.NegotiatedGroup, server.NegotiatedGroup);
-        Assert.IsNotNull(client.RemoteCertificate);
-        Assert.IsNotNull(server.RemoteCertificate);
-        Assert.AreEqual(pair.Certificates.Server.Thumbprint, client.RemoteCertificate.Thumbprint);
-        Assert.AreEqual(pair.Certificates.Client.Thumbprint, server.RemoteCertificate.Thumbprint);
 
         Assert.IsNotNull(client.SrtpKeyingMaterial);
         Assert.IsNotNull(server.SrtpKeyingMaterial);

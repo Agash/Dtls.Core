@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Dtls.Core.Crypto;
 using Dtls.Core.Handshake;
 using Dtls.Core.Records;
@@ -10,6 +11,9 @@ namespace Dtls.Core.Protocol;
 // and forgotten: the hello may come from a forged address, and the genuine client's may follow.
 internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(context)
 {
+    // More identities than a client has use for; each costs the application a lookup.
+    private const int MaximumIdentities = 8;
+
     private readonly CookieProtector _cookies = new();
 
     // The ClientHello being read carries a cookie this server made for its address.
@@ -175,63 +179,138 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
 
     private HandshakeFlow Start13(HandshakeMessage message, ClientHello hello)
     {
-        CipherSuiteInfo suite = Settings.CipherSuites13.FirstOrDefault(s =>
-            hello.CipherSuites.Contains((ushort)s.Suite)
-        );
-        if (suite.Suite == default)
+        Choice13 choice = Choose13(hello);
+        if (hello.Extensions.TryGet(ExtensionType.Cookie, out ReadOnlySpan<byte> cookie))
         {
-            throw DtlsException.HandshakeFailure(
-                "the client offers no DTLS 1.3 cipher suite this server uses"
-            );
+            return AcceptRetried(message, hello, choice, cookie);
         }
 
-        Extensions extensions = hello.Extensions;
-        if (
-            !extensions.Contains(ExtensionType.SignatureAlgorithms)
-            || !extensions.TryGet(ExtensionType.SupportedGroups, out ReadOnlySpan<byte> groupData)
-            || !extensions.TryGet(ExtensionType.KeyShare, out ReadOnlySpan<byte> shareData)
-        )
+        bool complete = choice.Share is not null || !choice.UsesKeyExchange;
+        if (complete && !Settings.CookieExchange)
         {
-            throw new DtlsException(
-                DtlsAlert.MissingExtension,
-                isRemote: false,
-                "A DTLS 1.3 ClientHello needs signature_algorithms, supported_groups and key_share."
-            );
+            return Answer13(message, hello, choice, new Transcript());
         }
 
-        // RFC 9846 section 4.3.8: of the shares the client sent, the one this server prefers. A client that sent none
-        // this server uses gets a HelloRetryRequest; one whose share is usable but not preferred is not asked again,
-        // which would cost a round trip.
-        List<(DtlsNamedGroup Group, byte[] Key)> shares = Messages13.ReadClientKeyShares(shareData);
-        (DtlsNamedGroup group, byte[]? share) = KeyExchange13
-            .SupportedGroups.Select(g => shares.Find(s => s.Group == g))
-            .FirstOrDefault(static s => s.Key is not null);
-
-        if (extensions.TryGet(ExtensionType.Cookie, out ReadOnlySpan<byte> cookie))
-        {
-            return AcceptRetried(message, hello, suite, group, share, cookie);
-        }
-
-        if (share is not null && !Settings.CookieExchange)
-        {
-            Transcript transcript = new();
-            transcript.Add13(message.Type, message.Body);
-            return Answer13(hello, suite, transcript, group, share);
-        }
-
-        // The cookie costs a round trip already, so the preferred group is asked for along with it where the client
-        // names it without a share.
-        List<DtlsNamedGroup> groups = HelloExtensions.ReadSupportedGroups(groupData);
-        DtlsNamedGroup wanted = KeyExchange13.SupportedGroups.FirstOrDefault(groups.Contains);
-        if (share is null && wanted == default)
+        if (!complete && choice.WantedGroup == default)
         {
             throw DtlsException.HandshakeFailure(
                 "the client offers no elliptic curve group this server uses"
             );
         }
 
-        Retry(message, hello, suite, wanted == group ? default : wanted);
+        // The cookie costs a round trip already, so the preferred group is asked for along with it where the client
+        // names it without a share.
+        Retry(
+            message,
+            hello,
+            choice.Suite,
+            choice.WantedGroup == choice.Group ? default : choice.WantedGroup
+        );
         return this;
+    }
+
+    // The suite, the pre-shared key if there is one to use, and the key exchange.
+    private Choice13 Choose13(ClientHello hello)
+    {
+        Extensions extensions = hello.Extensions;
+        var offered = OfferedPsks.From(extensions);
+        bool namesGroups = extensions.TryGet(
+            ExtensionType.SupportedGroups,
+            out ReadOnlySpan<byte> groupData
+        );
+        bool hasShares = extensions.TryGet(
+            ExtensionType.KeyShare,
+            out ReadOnlySpan<byte> shareData
+        );
+        ReadOnlySpan<byte> modes = default;
+
+        // RFC 9846 sections 4.3.9 and 9.2.
+        if (
+            namesGroups != hasShares
+            || (
+                offered is null
+                    ? !namesGroups || !extensions.Contains(ExtensionType.SignatureAlgorithms)
+                    : !extensions.TryGet(ExtensionType.PskKeyExchangeModes, out modes)
+            )
+        )
+        {
+            throw new DtlsException(
+                DtlsAlert.MissingExtension,
+                isRemote: false,
+                "The DTLS 1.3 ClientHello lacks an extension that its others need."
+            );
+        }
+
+        // RFC 9846 section 4.3.8: of the shares the client sent, the one this server prefers. A client that sent none
+        // this server uses gets a HelloRetryRequest; one whose share is usable but not preferred is not asked again,
+        // which would cost a round trip.
+        List<(DtlsNamedGroup Group, byte[] Key)> shares = hasShares
+            ? Messages13.ReadClientKeyShares(shareData)
+            : [];
+        List<DtlsNamedGroup> groups = namesGroups
+            ? HelloExtensions.ReadSupportedGroups(groupData)
+            : [];
+        (DtlsNamedGroup group, byte[]? share) = KeyExchange13
+            .SupportedGroups.Select(g => shares.Find(s => s.Group == g))
+            .FirstOrDefault(static s => s.Key is not null);
+        DtlsNamedGroup wanted = KeyExchange13.SupportedGroups.FirstOrDefault(groups.Contains);
+
+        if (offered is not null)
+        {
+            bool alone =
+                Settings.UsePskAlone && Messages13.OffersPskMode(modes, PskKeyExchangeMode.KeyOnly);
+            bool exchanges =
+                Messages13.OffersPskMode(modes, PskKeyExchangeMode.KeyExchange)
+                && (share is not null || wanted != default);
+            if ((alone || exchanges) && SelectPsk(hello, offered) is var (suite, psk))
+            {
+                return alone
+                    ? new Choice13(suite, psk, Group: default, Share: null, WantedGroup: default)
+                    : new Choice13(suite, psk, group, share, wanted);
+            }
+        }
+
+        if (Settings.Credential is null)
+        {
+            throw DtlsException.UnknownPreSharedKey();
+        }
+
+        CipherSuiteInfo chosen = SuitesOffered(hello).FirstOrDefault();
+        return chosen.Suite != default
+            ? new Choice13(chosen, Psk: null, group, share, wanted)
+            : throw DtlsException.HandshakeFailure(
+                "the client offers no DTLS 1.3 cipher suite this server uses"
+            );
+    }
+
+    private IEnumerable<CipherSuiteInfo> SuitesOffered(ClientHello hello) =>
+        Settings.CipherSuites13.Where(s => hello.CipherSuites.Contains((ushort)s.Suite));
+
+    // The first key the client names that this server knows, with a cipher suite for its hash. An unknown one is ignored
+    // (RFC 9846 section 4.3.11).
+    private (CipherSuiteInfo Suite, SelectedPsk Psk)? SelectPsk(
+        ClientHello hello,
+        OfferedPsks offered
+    )
+    {
+        for (int i = 0; i < Math.Min(offered.Identities.Length, MaximumIdentities); i++)
+        {
+            if (
+                Settings.PreSharedKeySelector?.Invoke(offered.Identities[i].Identity) is not { } key
+            )
+            {
+                continue;
+            }
+
+            CipherSuiteInfo suite = SuitesOffered(hello)
+                .FirstOrDefault(s => s.PrfHash == key.HashAlgorithm);
+            if (suite.Suite != default)
+            {
+                return (suite, new SelectedPsk(Psk13.From(key), i));
+            }
+        }
+
+        return null;
     }
 
     // Asks for the ClientHello again with a cookie and, when needed, a key share for a group this server uses.
@@ -261,17 +340,15 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
     private HandshakeFlow AcceptRetried(
         HandshakeMessage message,
         ClientHello hello,
-        CipherSuiteInfo suite,
-        DtlsNamedGroup group,
-        byte[]? share,
+        Choice13 choice,
         ReadOnlySpan<byte> cookieData
     )
     {
         byte[] cookie = Messages13.ReadCookie(cookieData);
         if (
-            !_cookies.TryOpen(cookie, suite, hello, out RetryCookie content)
-            || (content.Group != default && group != content.Group)
-            || share is null
+            !_cookies.TryOpen(cookie, choice.Suite, hello, out RetryCookie content)
+            || (content.Group != default && choice.Group != content.Group)
+            || (choice.UsesKeyExchange && choice.Share is null)
         )
         {
             // RFC 9147 section 5.1. The server keeps no state for the client, so it answers and forgets.
@@ -286,31 +363,47 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
         transcript.Add13(HandshakeType.MessageHash, content.FirstHelloHash);
         transcript.Add13(
             HandshakeType.ServerHello,
-            Context.Flights.Encode(RetryRequest(hello, suite, content.Group, cookie).Encode)
+            Context.Flights.Encode(RetryRequest(hello, choice.Suite, content.Group, cookie).Encode)
         );
-        transcript.Add13(message.Type, message.Body);
 
         // The HelloRetryRequest was this server's message 0; the ServerHello is 1.
         Context.Flights.NextSequence = 1;
-        return Answer13(hello, suite, transcript, group, share);
+        return Answer13(message, hello, choice, transcript);
     }
 
+    // Answers a ClientHello that follows the messages in the transcript. The one pre-shared key chosen has to be proven
+    // before it is used, and only that one (RFC 9846 section 4.3.11).
     private HandshakeFlow Answer13(
+        HandshakeMessage message,
         ClientHello hello,
-        CipherSuiteInfo suite,
-        Transcript transcript,
-        DtlsNamedGroup group,
-        byte[] share
-    ) =>
-        Continue(
+        Choice13 choice,
+        Transcript transcript
+    )
+    {
+        if (
+            choice.Psk is { } selected
+            && OfferedPsks.From(hello.Extensions) is { } offered
+            && !CryptographicOperations.FixedTimeEquals(
+                selected.Psk.Binder(transcript, message.Body, offered.BindersLength),
+                offered.Binders[selected.Index]
+            )
+        )
+        {
+            transcript.Dispose();
+            throw DtlsException.WrongPreSharedKey();
+        }
+
+        transcript.Add13(message.Type, message.Body);
+        return Continue(
             DtlsProtocols.Dtls13,
-            () => new ServerHandshake13(Context, suite, transcript),
+            () => new ServerHandshake13(Context, choice.Suite, transcript, choice.Psk),
             handshake =>
             {
-                handshake.Answer(hello, group, share);
+                handshake.Answer(hello, choice.Group, choice.Share);
                 return handshake;
             }
         );
+    }
 
     // Goes on in the version chosen. When the ClientHello turns out unusable the server is still here, ready for
     // another.

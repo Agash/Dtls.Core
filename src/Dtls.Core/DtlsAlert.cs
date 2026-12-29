@@ -72,8 +72,14 @@ public enum DtlsAlert
     /// <summary>An extension the peer should not have sent.</summary>
     UnsupportedExtension = 110,
 
+    /// <summary>The server knows none of the pre-shared keys the client named, and needs one.</summary>
+    UnknownPskIdentity = 115,
+
     /// <summary>A DTLS 1.3 server requires a certificate and the client sent none.</summary>
     CertificateRequired = 116,
+
+    /// <summary>An error no other alert describes (RFC 9846 section 6.2).</summary>
+    GeneralError = 117,
 
     /// <summary>No application protocol both sides accept.</summary>
     NoApplicationProtocol = 120,

@@ -12,20 +12,25 @@ namespace Dtls.Core.Protocol;
     "CA2000:Dispose objects before losing scope",
     Justification = "The record layer owns the ciphers installed in it."
 )]
-internal sealed class Secrets13(HandshakeContext context) : ConnectionSecrets
+internal sealed class Secrets13(HandshakeContext context, ReadOnlySpan<byte> preSharedKey)
+    : ConnectionSecrets
 {
     private const string Prefix = KeySchedule13.DtlsPrefix;
 
     private readonly CipherSuiteInfo _suite = context.Negotiated.CipherSuite;
     private readonly bool _isClient = context.Role == DtlsRole.Client;
-    private readonly KeySchedule13 _schedule = new(context.Negotiated.CipherSuite.PrfHash);
+    private readonly KeySchedule13 _schedule = new(
+        context.Negotiated.CipherSuite.PrfHash,
+        preSharedKey: preSharedKey
+    );
     private byte[] _clientHandshake = [];
     private byte[] _serverHandshake = [];
     private byte[] _read = [];
     private byte[] _write = [];
     private byte[] _exporter = [];
 
-    // The handshake secrets from the transcript through the ServerHello; epoch 2 opens in both directions.
+    // The handshake secrets from the transcript through the ServerHello; epoch 2 opens in both directions. The shared
+    // secret is empty when a pre-shared key is used without a key exchange.
     public void DeriveHandshakeSecrets(
         ReadOnlySpan<byte> sharedSecret,
         ReadOnlySpan<byte> transcriptHash
