@@ -69,8 +69,8 @@ internal static partial class AssociationLog
     )]
     public static partial void CookieReceived(this ILogger logger, int length);
 
-    [LoggerMessage(13, LogLevel.Debug, "Dropped a ClientHello that could not be read: {Reason}")]
-    public static partial void ClientHelloDropped(this ILogger logger, string reason);
+    [LoggerMessage(13, LogLevel.Debug, "Refused a ClientHello: {Reason}")]
+    public static partial void ClientHelloRefused(this ILogger logger, string reason);
 
     [LoggerMessage(
         15,

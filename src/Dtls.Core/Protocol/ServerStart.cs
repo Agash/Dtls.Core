@@ -6,11 +6,14 @@ namespace Dtls.Core.Protocol;
 
 // The server's side until it answers a ClientHello with a handshake. With the cookie exchange on it keeps nothing for a
 // client but the ClientHello being reassembled until the client has returned a cookie (RFC 6347 section 4.2.1, RFC
-// 9147 section 5.1), and what it refuses before then is dropped like an unreadable datagram: it may be a forgery of
-// the address.
+// 9147 section 5.1). What it cannot read before then is dropped, and an offer it cannot take is answered with the alert
+// and forgotten: the hello may come from a forged address, and the genuine client's may follow.
 internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(context)
 {
     private readonly CookieProtector _cookies = new();
+
+    // The ClientHello being read carries a cookie this server made for its address.
+    private bool _addressProven;
 
     // A handshake record from a client that has not proven its address.
     public HandshakeFlow Receive(RecordNumber number, ReadOnlySpan<byte> record)
@@ -49,34 +52,62 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
             );
         }
 
-        ClientHello hello = ClientHello.Decode(message.Body);
-        return Offers13(hello) ? Start13(message, hello) : Start12(message);
+        var hello = ClientHello.Decode(message.Body);
+        return Chooses13(hello) ? Start13(message, hello) : Start12(message);
     }
 
     public override void Dispose() { }
 
+    // The HelloRetryRequest for the suite, a group and a cookie; the same when it is sent and when the transcript is
+    // rebuilt from the cookie.
+    private static ServerHello RetryRequest(
+        ClientHello hello,
+        CipherSuiteInfo suite,
+        DtlsNamedGroup group,
+        byte[] cookie
+    )
+    {
+        Extensions extensions = new Extensions().Add(
+            ExtensionType.SupportedVersions,
+            Messages13.SelectedVersion(ProtocolVersion.Dtls13)
+        );
+        if (group != default)
+        {
+            _ = extensions.Add(ExtensionType.KeyShare, Messages13.SelectedGroup(group));
+        }
+
+        _ = extensions.Add(ExtensionType.Cookie, Messages13.Cookie(cookie));
+        return new ServerHello(
+            Messages13.HelloRetryRequestRandom.ToArray(),
+            hello.SessionId,
+            (ushort)suite.Suite,
+            extensions
+        );
+    }
+
     private HandshakeFlow Screen(HandshakeMessage message, RecordNumber number)
     {
+        _addressProven = false;
         ClientHello hello;
         try
         {
             hello = ClientHello.Decode(message.Body);
-            if (Offers13(hello) && !hello.Extensions.Contains(ExtensionType.Cookie))
+            if (Chooses13(hello))
             {
                 // A DTLS 1.3 handshake exchanges its cookie in a HelloRetryRequest.
                 return Start13(message, hello);
             }
         }
-        catch (DtlsException error)
+        catch (DtlsException error) when (!_addressProven)
         {
-            Context.Logger.ClientHelloDropped(error.Message);
-            Context.Reassembler.Restart(message.MessageSeq);
-            return this;
-        }
+            Context.Logger.ClientHelloRefused(error.Message);
+            if (!error.MayBeForged)
+            {
+                Context.SendAlert(error.Alert, fatal: true);
+            }
 
-        if (Offers13(hello))
-        {
-            return Start13(message, hello);
+            Context.Reassembler.Restart(checked((ushort)(message.MessageSeq + 1)));
+            return this;
         }
 
         if (_cookies.IsValid(hello))
@@ -95,10 +126,37 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
         return this;
     }
 
-    private bool Offers13(ClientHello hello) =>
-        Settings.Allows13
-        && hello.Extensions.TryGet(ExtensionType.SupportedVersions, out ReadOnlySpan<byte> versions)
-        && Messages13.OffersVersion(versions, ProtocolVersion.Dtls13);
+    // Whether the handshake is a DTLS 1.3 one. A client that sends supported_versions is taken at its word there, and
+    // one that does not speaks DTLS 1.2 at most (RFC 9846 section 4.3.1).
+    private bool Chooses13(ClientHello hello)
+    {
+        bool lists = hello.Extensions.TryGet(
+            ExtensionType.SupportedVersions,
+            out ReadOnlySpan<byte> versions
+        );
+        if (
+            lists
+            && Settings.Allows13
+            && Messages13.OffersVersion(versions, ProtocolVersion.Dtls13)
+        )
+        {
+            return true;
+        }
+
+        if (
+            Settings.Allows12
+            && (!lists || Messages13.OffersVersion(versions, ProtocolVersion.Dtls12))
+        )
+        {
+            return false;
+        }
+
+        throw new DtlsException(
+            DtlsAlert.ProtocolVersion,
+            isRemote: false,
+            "The client offers no DTLS version this server allows."
+        );
+    }
 
     private HandshakeFlow Start12(HandshakeMessage message)
     {
@@ -223,6 +281,7 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
             return this;
         }
 
+        _addressProven = true;
         Transcript transcript = new();
         transcript.Add13(HandshakeType.MessageHash, content.FirstHelloHash);
         transcript.Add13(
@@ -274,33 +333,6 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
             handshake.Dispose();
             throw;
         }
-    }
-
-    // The HelloRetryRequest for the suite, a group and a cookie; the same when it is sent and when the transcript is
-    // rebuilt from the cookie.
-    private static ServerHello RetryRequest(
-        ClientHello hello,
-        CipherSuiteInfo suite,
-        DtlsNamedGroup group,
-        byte[] cookie
-    )
-    {
-        Extensions extensions = new Extensions().Add(
-            ExtensionType.SupportedVersions,
-            Messages13.SelectedVersion(ProtocolVersion.Dtls13)
-        );
-        if (group != default)
-        {
-            _ = extensions.Add(ExtensionType.KeyShare, Messages13.SelectedGroup(group));
-        }
-
-        _ = extensions.Add(ExtensionType.Cookie, Messages13.Cookie(cookie));
-        return new ServerHello(
-            Messages13.HelloRetryRequestRandom.ToArray(),
-            hello.SessionId,
-            (ushort)suite.Suite,
-            extensions
-        );
     }
 
     // Answers a ClientHello and forgets it, ready for the next one: it is answered again whenever it is sent again.
