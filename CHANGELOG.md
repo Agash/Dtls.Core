@@ -27,6 +27,8 @@ and a certificate whose key usage does not allow signatures is refused.
 
 ### Fixed
 
+- Data sent the moment a connection was made could overtake the end of the handshake, and the peer dropped it. Datagrams
+  now go out in their order.
 - A forged plaintext ACK could make a DTLS 1.3 connection believe that its encrypted messages had arrived.
 - A made-up cookie ended the server's handshake.
 - A client that shares no version or cipher suite with the server waited for its time limit. It is now told at once.

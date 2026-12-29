@@ -254,6 +254,26 @@ public sealed class HandshakeTests(TestContext testContext) : ConnectionTest(tes
         Assert.IsEmpty(await ReceiveAsync(pair.Client));
     }
 
+    // A datagram that is still going out, as the end of the handshake may be, is not overtaken.
+    [TestMethod]
+    [DataRow(DtlsProtocols.Dtls12)]
+    [DataRow(DtlsProtocols.Dtls13)]
+    public async Task SendAsync_WhileADatagramIsGoingOut_KeepsTheOrder(DtlsProtocols version)
+    {
+        DatagramPair path = new();
+        await using ConnectionPair pair = await ConnectAsync(path, version);
+        TaskCompletionSource leaving = new();
+        path.Client.Hold = leaving.Task;
+        Task first = pair.Client.SendAsync(new byte[] { 1 }, Token).AsTask();
+        path.Client.Hold = Task.CompletedTask;
+        Task second = pair.Client.SendAsync(new byte[] { 2 }, Token).AsTask();
+        leaving.SetResult();
+        await Task.WhenAll(first, second);
+
+        Assert.AreSequenceEqual(new byte[] { 1 }, await ReceiveAsync(pair.Server));
+        Assert.AreSequenceEqual(new byte[] { 2 }, await ReceiveAsync(pair.Server));
+    }
+
     [TestMethod]
     public async Task ExportKeyingMaterial_ReservedLabel_Throws()
     {

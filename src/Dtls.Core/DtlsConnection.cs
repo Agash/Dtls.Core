@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -54,6 +55,16 @@ public sealed class DtlsConnection : IAsyncDisposable
     private readonly TaskCompletionSource _handshake = new(
         TaskCreationOptions.RunContinuationsAsynchronously
     );
+
+    // Held by the one who sends what is queued, so that datagrams go out in their order. Without it, the application's
+    // first data could overtake the end of the handshake, and the peer drops data that comes before that.
+    [SuppressMessage(
+        "Usage",
+        "CA2213:Disposable fields should be disposed",
+        Justification = "The timer may still send while the connection is disposed; it holds nothing to release."
+    )]
+    private readonly SemaphoreSlim _sending = new(1, 1);
+
     private readonly Channel<ReceivedRecord> _received;
     private readonly List<Range> _applicationData = [];
     private bool _warnedPeerNotFollowed;
@@ -829,6 +840,21 @@ public sealed class DtlsConnection : IAsyncDisposable
     // thrown here; the caller finds it in the connection's state.
     private async ValueTask FlushAsync(CancellationToken cancellationToken)
     {
+        await _sending.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await SendQueuedAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ = _sending.Release();
+        }
+
+        AnnounceSize();
+    }
+
+    private async ValueTask SendQueuedAsync(CancellationToken cancellationToken)
+    {
         while (true)
         {
             OutgoingDatagram datagram;
@@ -870,8 +896,6 @@ public sealed class DtlsConnection : IAsyncDisposable
                 datagram.Return();
             }
         }
-
-        AnnounceSize();
     }
 
     // Tells the application of a new MaximumApplicationDataSize, outside the lock.

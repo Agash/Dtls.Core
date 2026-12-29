@@ -32,7 +32,10 @@ internal sealed class DatagramPair
         // The largest datagram the path takes; a larger one is refused as a socket refuses it.
         public int Carries { get; set; } = int.MaxValue;
 
-        public ValueTask SendAsync(
+        // What the datagrams sent from now on wait for before they leave.
+        public Task Hold { get; set; } = Task.CompletedTask;
+
+        public async ValueTask SendAsync(
             ReadOnlyMemory<byte> datagram,
             CancellationToken cancellationToken
         )
@@ -43,13 +46,12 @@ internal sealed class DatagramPair
             }
 
             byte[] copy = datagram.ToArray();
+            await Hold.WaitAsync(cancellationToken);
             int index = Interlocked.Increment(ref _sent) - 1;
             if (filter is null || filter(index, copy))
             {
                 outgoing.Write(copy);
             }
-
-            return ValueTask.CompletedTask;
         }
 
         public async ValueTask<int> ReceiveAsync(
