@@ -39,12 +39,15 @@ internal sealed class Association : IDisposable
     private long _applicationHeldBack;
     private long _dropsReported;
 
-    public Association(HandshakeContext context)
+    // A listener's association with a client that has not proven its address only screens it.
+    public Association(HandshakeContext context, bool screensOnly = false)
     {
         _context = context;
         _path = new PathValidation(_context);
         _handshake =
-            context.Role == DtlsRole.Client ? new ClientStart(_context) : new ServerStart(_context);
+            context.Role == DtlsRole.Client
+                ? new ClientStart(_context)
+                : new ServerStart(_context, screensOnly);
     }
 
     public AssociationState State { get; private set; }
@@ -61,6 +64,12 @@ internal sealed class Association : IDisposable
     public bool HasShutDown { get; private set; }
 
     public Negotiated Negotiated => _context.Negotiated;
+
+    // The client that is being screened has returned a cookie made for its address.
+    public bool AddressProven => _handshake is ServerStart { AddressProven: true };
+
+    // Part of a handshake message is held.
+    public bool HoldsPart => _context.Reassembler.HasPartial;
 
     // The client's answer to RequestClientCertificate: whether it authenticated, null while there is none.
     public bool? ClientAuthenticated =>

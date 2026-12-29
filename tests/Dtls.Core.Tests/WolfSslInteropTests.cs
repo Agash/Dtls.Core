@@ -303,28 +303,23 @@ public sealed partial class WolfSslInteropTests(TestContext testContext) : Inter
         using PemFiles own = await PemFiles.WriteAsync(certificates.Server, Token);
         using PemFiles peer = await PemFiles.WriteAsync(certificates.Client, Token);
         using DtlsSessionTickets tickets = new();
-        int port = Loopback.FreePort();
-
-        // Bound before the client starts, so that its first datagram finds a socket.
-        using ListeningTransport first = new(port);
+        DtlsServerConnectionOptions options = certificates.ServerOptions();
+        options.SrtpProtectionProfiles = [SrtpProtectionProfile.Aes128CmHmacSha180];
+        options.SessionTickets = tickets;
+        options.CookieExchange = cookieExchange;
+        await using DtlsListener listener = Listen(options);
         using PeerProcess client = Start(
             "client",
-            string.Create(CultureInfo.InvariantCulture, $"-h 127.0.0.1 -p {port} -v {version} -r"),
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"-h 127.0.0.1 -p {listener.LocalEndPoint.Port} -v {version} -r"
+            ),
             peer,
             own
         );
-        await AcceptOneAsync(first, resumed: false);
-        first.Dispose();
-        using ListeningTransport second = new(port);
-        await AcceptOneAsync(second, resumed: true);
-
-        async Task AcceptOneAsync(ListeningTransport listening, bool resumed)
+        foreach (bool resumed in (bool[])[false, true])
         {
-            DtlsServerConnectionOptions options = certificates.ServerOptions();
-            options.SrtpProtectionProfiles = [SrtpProtectionProfile.Aes128CmHmacSha180];
-            options.SessionTickets = tickets;
-            options.CookieExchange = cookieExchange;
-            await using DtlsConnection connection = await AcceptAsync(listening, options);
+            await using DtlsConnection connection = await listener.AcceptConnectionAsync(Token);
 
             Assert.AreEqual(resumed, connection.IsResumed);
             _ = await ReceiveTextAsync(connection);
@@ -426,21 +421,20 @@ public sealed partial class WolfSslInteropTests(TestContext testContext) : Inter
         using CertificatePair certificates = new();
         using PemFiles own = await PemFiles.WriteAsync(certificates.Server, Token);
         using PemFiles peer = await PemFiles.WriteAsync(certificates.Client, Token);
-        using ListeningTransport transport = new();
+        DtlsServerConnectionOptions options = certificates.ServerOptions();
+        options.SrtpProtectionProfiles = [SrtpProtectionProfile.Aes128CmHmacSha180];
+        configure(options);
+        await using DtlsListener listener = Listen(options);
         using PeerProcess client = Start(
             "client",
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"-h 127.0.0.1 -p {transport.Port} {arguments}"
+                $"-h 127.0.0.1 -p {listener.LocalEndPoint.Port} {arguments}"
             ),
             peer,
             own
         );
-        DtlsServerConnectionOptions options = certificates.ServerOptions();
-        options.SrtpProtectionProfiles = [SrtpProtectionProfile.Aes128CmHmacSha180];
-        configure(options);
-
-        await using DtlsConnection connection = await AcceptAsync(transport, options);
+        await using DtlsConnection connection = await listener.AcceptConnectionAsync(Token);
 
         check(connection);
         await AssertSameKeysAsync(connection, client);

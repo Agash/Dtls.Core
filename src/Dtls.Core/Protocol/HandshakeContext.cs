@@ -21,7 +21,9 @@ internal sealed class HandshakeContext : IDisposable
         ProtocolSettings settings,
         object owner,
         ILogger logger,
-        KeyUsageLimits? keyUsageLimits = null
+        KeyUsageLimits? keyUsageLimits = null,
+        CookieProtector? cookies = null,
+        Func<int, byte[]>? newConnectionId = null
     )
     {
         _owner = owner;
@@ -33,7 +35,9 @@ internal sealed class HandshakeContext : IDisposable
         Reassembler = new HandshakeReassembler(settings.MaximumHandshakeMessageSize);
         Flights = new FlightSender(Writer, settings, logger);
         Acknowledgements = new Acknowledgements(Writer, Reassembler, settings.TimeProvider, logger);
-        ConnectionIds = new ConnectionIds(this);
+        Cookies = cookies
+            ?? new CookieProtector(new CookieSecrets(settings.TimeProvider), address: default);
+        ConnectionIds = new ConnectionIds(this, newConnectionId ?? RandomNumberGenerator.GetBytes);
         Extensions = new ExtensionNegotiation(this);
         Certificates = new CertificateNegotiation(this);
         Sessions = new SessionResumption(this);
@@ -57,6 +61,9 @@ internal sealed class HandshakeContext : IDisposable
     public FlightSender Flights { get; }
 
     public Acknowledgements Acknowledgements { get; }
+
+    // The cookies this server makes for this client.
+    public CookieProtector Cookies { get; }
 
     public ConnectionIds ConnectionIds { get; }
 

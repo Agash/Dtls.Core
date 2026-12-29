@@ -40,6 +40,37 @@ public sealed class DependencyInjectionTests(TestContext testContext) : Connecti
     }
 
     [TestMethod]
+    public async Task Listen_NamedOptions_AcceptsWithTheApplicationsLogger()
+    {
+        using CertificatePair certificates = new();
+        ServiceCollection services = new();
+        _ = services
+            .AddSingleton<ILoggerFactory>(Log)
+            .AddDtlsServer("devices", options =>
+                options.ServerAuthenticationOptions = certificates
+                    .ServerOptions()
+                    .ServerAuthenticationOptions
+            );
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        await using DtlsListener listener = provider
+            .GetRequiredService<DtlsConnectionFactory>()
+            .Listen(Loopback.At(0), "devices");
+
+        DtlsClientConnectionOptions options = certificates.ClientOptions();
+        options.SrtpProtectionProfiles = [];
+        using var transport = UdpDatagramTransport.Connect(listener.LocalEndPoint);
+        await using DtlsConnection client = await DtlsConnection.ConnectAsync(
+            transport,
+            options,
+            Token
+        );
+        await using DtlsConnection server = await listener.AcceptConnectionAsync(Token);
+
+        await CarriesAsync(client, server);
+        Assert.Contains("DTLS connected", Log.ToString());
+    }
+
+    [TestMethod]
     public void AddDtls_Twice_RegistersOneFactory()
     {
         ServiceCollection services = new();

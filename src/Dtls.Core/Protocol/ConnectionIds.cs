@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
 using Dtls.Core.Handshake;
 using Dtls.Core.Wire;
 
@@ -9,7 +8,7 @@ namespace Dtls.Core.Protocol;
 // section 9): NewConnectionId gives the peer IDs for the records it sends, to use at once or keep as spares, and
 // RequestConnectionId asks the peer for spares. An endpoint should use a new ID on a new path, so this side keeps the
 // peer's spares to switch to.
-internal sealed class ConnectionIds(HandshakeContext context)
+internal sealed class ConnectionIds(HandshakeContext context, Func<int, byte[]> create)
 {
     // The peer's spares kept, and the most given at once; extras are discarded, which RFC 9147 section 9 allows.
     public const int MaximumSpares = 8;
@@ -30,11 +29,9 @@ internal sealed class ConnectionIds(HandshakeContext context)
     private int _requests;
 
     // The ID this side asks the peer to put in its records: null when the extension is not used, empty when used
-    // without asking for one.
-    public byte[]? Offered { get; } =
-        context.Settings.ConnectionIdLength is { } length
-            ? RandomNumberGenerator.GetBytes(length)
-            : null;
+    // without asking for one. It is made when it is first needed, which is after a client has proven its address.
+    public byte[]? Offered =>
+        field ??= context.Settings.ConnectionIdLength is { } length ? create(length) : null;
 
     public bool AreAgreed { get; private set; }
 
@@ -191,7 +188,7 @@ internal sealed class ConnectionIds(HandshakeContext context)
             WireWriter.Vector list = writer.BeginVector16();
             for (int i = 0; i < count; i++)
             {
-                byte[] id = RandomNumberGenerator.GetBytes(Local.Length);
+                byte[] id = create(Local.Length);
                 context.Reader.AcceptConnectionId(id);
                 writer.WriteVector8(id);
             }

@@ -8,16 +8,16 @@ namespace Dtls.Core.Protocol;
 // The server's side until it answers a ClientHello with a handshake. With the cookie exchange on it keeps nothing for a
 // client but the ClientHello being reassembled until the client has returned a cookie (RFC 6347 section 4.2.1, RFC
 // 9147 section 5.1). What it cannot read before then is dropped, and an offer it cannot take is answered with the alert
-// and forgotten: the hello may come from a forged address, and the genuine client's may follow.
-internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(context)
+// and forgotten: the hello may come from a forged address, and the genuine client's may follow. A listener has it only
+// screen its clients, and starts a connection for those that have returned a cookie.
+internal sealed class ServerStart(HandshakeContext context, bool screensOnly = false)
+    : HandshakeFlow(context)
 {
     // More identities than a client has use for; each costs the application a lookup.
     private const int MaximumIdentities = 8;
 
-    private readonly CookieProtector _cookies = new();
-
-    // The ClientHello being read carries a cookie this server made for its address.
-    private bool _addressProven;
+    // The last ClientHello carried a cookie this server made for its address.
+    public bool AddressProven { get; private set; }
 
     // A handshake record from a client that has not proven its address.
     public HandshakeFlow Receive(RecordNumber number, ReadOnlySpan<byte> record)
@@ -91,7 +91,11 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
 
     private HandshakeFlow Screen(HandshakeMessage message, RecordNumber number)
     {
-        _addressProven = false;
+        AddressProven = false;
+
+        // An answer reuses the ClientHello's record sequence number, so the server needs no state to number its records
+        // (RFC 6347 sections 4.2.1 and 4.2.2).
+        Context.Writer.AdvanceSequence(0, number.Sequence);
         ClientHello hello;
         try
         {
@@ -102,7 +106,7 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
                 return Start13(message, hello);
             }
         }
-        catch (DtlsException error) when (!_addressProven)
+        catch (DtlsException error) when (!AddressProven)
         {
             Context.Logger.ClientHelloRefused(error.Message);
             if (!error.MayBeForged)
@@ -114,18 +118,17 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
             return this;
         }
 
-        if (_cookies.IsValid(hello))
+        if (Context.Cookies.IsValid(hello))
         {
-            return Start12(message);
+            AddressProven = true;
+            return screensOnly ? this : Start12(message);
         }
 
-        // The HelloVerifyRequest reuses the ClientHello's message and record sequence numbers, so answering needs no
-        // state (RFC 6347 sections 4.2.1 and 4.2.2).
-        Context.Writer.AdvanceSequence(0, number.Sequence);
+        // The HelloVerifyRequest reuses the ClientHello's message sequence number too.
         AnswerAndForget(
             message,
             HandshakeType.HelloVerifyRequest,
-            new HelloVerifyRequest(_cookies.ForVerifyRequest(hello)).Encode
+            new HelloVerifyRequest(Context.Cookies.ForVerifyRequest(hello)).Encode
         );
         return this;
     }
@@ -330,7 +333,7 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
     {
         using Transcript first = new();
         first.Add13(message.Type, message.Body);
-        byte[] cookie = _cookies.ForRetryRequest(
+        byte[] cookie = Context.Cookies.ForRetryRequest(
             new RetryCookie(first.Hash(suite.PrfHash), group),
             suite,
             hello
@@ -353,7 +356,7 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
     {
         byte[] cookie = Messages13.ReadCookie(cookieData);
         if (
-            !_cookies.TryOpen(cookie, choice.Suite, hello, out RetryCookie content)
+            !Context.Cookies.TryOpen(cookie, choice.Suite, hello, out RetryCookie content)
             || (content.Group != default && choice.Group != content.Group)
             || (choice.UsesKeyExchange && choice.Share is null)
         )
@@ -365,7 +368,12 @@ internal sealed class ServerStart(HandshakeContext context) : HandshakeFlow(cont
             return this;
         }
 
-        _addressProven = true;
+        AddressProven = true;
+        if (screensOnly)
+        {
+            return this;
+        }
+
         Transcript transcript = new();
         transcript.Add13(HandshakeType.MessageHash, content.FirstHelloHash);
         transcript.Add13(

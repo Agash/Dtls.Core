@@ -65,6 +65,34 @@ The server side is the same with `DtlsConnection.AcceptAsync`, `DtlsServerConnec
 `SslServerAuthenticationOptions` (`ServerCertificate`, and `ClientCertificateRequired = true` so the
 client authenticates too).
 
+## Serving many clients
+
+`DtlsListener` accepts connections from any number of clients on one UDP socket:
+
+```csharp
+await using DtlsListener listener = DtlsListener.Listen(new DtlsListenerOptions
+{
+    ListenEndPoint = new IPEndPoint(IPAddress.IPv6Any, 5684),
+    ConnectionOptions = new DtlsServerConnectionOptions
+    {
+        ServerAuthenticationOptions = new SslServerAuthenticationOptions { ServerCertificate = certificate },
+        ConnectionIdLength = 8,  // keeps a client's connection when its address changes
+    },
+});
+
+while (true)
+{
+    DtlsConnection connection = await listener.AcceptConnectionAsync(cancellationToken);
+    _ = ServeAsync(connection);  // disposes the connection when it is done
+}
+```
+
+A client gets a connection only after it has shown, by returning a cookie, that it receives at its address, so
+ClientHellos from forged addresses cost the server next to nothing. Failed handshakes are logged and never reach
+`AcceptConnectionAsync`. `Backlog` limits the connections that are in their handshake or not accepted yet. A client
+that starts over from the same port gets a new connection, and the old one ends. Set `ConnectionOptions` again to
+bring in a renewed certificate. Disposing the listener leaves accepted connections running.
+
 ## Pre-shared keys
 
 Devices that share a key with their server need no certificates, as CoAP and LwM2M use DTLS:
@@ -222,6 +250,8 @@ services.AddDtlsClient("webrtc", options =>
 
 DtlsConnection connection = await factory.ConnectAsync(transport, "webrtc", cancellationToken);
 ```
+
+`factory.Listen(endPoint, name)` makes a listener from server options configured with `AddDtlsServer`.
 
 ## Statistics and metrics
 

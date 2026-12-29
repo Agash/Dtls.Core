@@ -54,8 +54,11 @@ public sealed class SchannelInteropTests(TestContext testContext) : InteropTest(
         DatagramPair path = new();
         DtlsServerConnectionOptions options = certificates.ServerOptions();
         options.CookieExchange = cookieExchange;
+        options.LoggerFactory = Log;
 
-        Task<DtlsConnection> accepting = AcceptAsync(path.Server, options);
+        Task<DtlsConnection> accepting = DtlsConnection
+            .AcceptAsync(path.Server, options, Token)
+            .AsTask();
         using SchannelPeer schannel = await SchannelPeer.HandshakeAsync(
             path.Client,
             persisted,

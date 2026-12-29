@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Authentication;
 using Dtls.Core.Protocol;
 using Microsoft.Extensions.Logging;
@@ -108,5 +109,29 @@ public sealed class DtlsConnectionFactory(
             cancellationToken
         );
     }
+
+    /// <summary>Listens for DTLS clients with the server options configured under a name.</summary>
+    /// <param name="listenEndPoint">The address and UDP port to listen on; port 0 takes a free one.</param>
+    /// <param name="name">The options' name; <see cref="Options.DefaultName"/> for the unnamed options.</param>
+    /// <returns>The listener.</returns>
+    /// <exception cref="System.Net.Sockets.SocketException">The address cannot be listened on.</exception>
+    public DtlsListener Listen(IPEndPoint listenEndPoint, string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return Listen(
+            new DtlsListenerOptions
+            {
+                ListenEndPoint = listenEndPoint,
+                ConnectionOptions = serverOptions.Get(name),
+            }
+        );
+    }
+
+    /// <summary>Listens for DTLS clients.</summary>
+    /// <param name="options">The options.</param>
+    /// <returns>The listener.</returns>
+    /// <exception cref="System.Net.Sockets.SocketException">The address cannot be listened on.</exception>
+    public DtlsListener Listen(DtlsListenerOptions options) =>
+        DtlsListener.Listen(options, loggerFactory, timeProvider);
 }
 #pragma warning restore RS0026

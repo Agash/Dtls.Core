@@ -55,7 +55,11 @@ feeds thousands of random and mutated datagrams during and after handshakes):
 - **Secrets live as long as they are used.** Handshake traffic secrets are zeroed once both Finished
   messages are done; everything else when the connection is disposed.
 - **A server keeps no state before the cookie.** Both versions answer a ClientHello without a valid
-  cookie from what it carries alone.
+  cookie from what it carries alone. A `DtlsListener` keeps the parts of ClientHellos that take several datagrams
+  for at most 64 clients, and the oldest makes room. Its cookies are good for one address, under a key that is
+  replaced every two minutes.
+- **A client that starts over ends its old connection only when the new handshake has completed** (RFC 9147
+  section 5.11). A connection whose client sends connection IDs does not depend on the address and stays.
 - **Only an authenticated, newer record moves a connection.** The peer's address is updated only for a
   record that carries this side's connection ID, authenticates, and is newer than every record before it;
   a replayed record is dropped by the replay window first. Without agreed connection IDs, a record that

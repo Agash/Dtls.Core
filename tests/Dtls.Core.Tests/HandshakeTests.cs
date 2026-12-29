@@ -166,12 +166,14 @@ public sealed class HandshakeTests(TestContext testContext) : ConnectionTest(tes
             .ConnectAsync(clientSide, options, Token)
             .AsTask();
         await Log.WaitForAsync("No answer to the last flight", Token);
-        using ListeningTransport serverSide = new(address.Port);
-        await using DtlsConnection server = await DtlsConnection.AcceptAsync(
-            serverSide,
-            certificates.ServerOptions(),
-            Token
+        await using var listener = DtlsListener.Listen(
+            new DtlsListenerOptions
+            {
+                ListenEndPoint = address,
+                ConnectionOptions = certificates.ServerOptions(),
+            }
         );
+        await using DtlsConnection server = await listener.AcceptConnectionAsync(Token);
         await using DtlsConnection client = await connecting;
 
         await CarriesAsync(client, server);

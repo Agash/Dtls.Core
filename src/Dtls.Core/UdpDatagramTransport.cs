@@ -57,11 +57,11 @@ public sealed class UdpDatagramTransport : IMobileDatagramTransport, IDisposable
     /// <summary>Gets where datagrams go: the connected peer, or the address the peer was last followed to.</summary>
     public IPEndPoint RemoteEndPoint =>
         _connectedTo
-        ?? (
-            Volatile.Read(ref _peer) is { } peer
-                ? (IPEndPoint)new IPEndPoint(IPAddress.Any, 0).Create(peer)
-                : throw new InvalidOperationException("The socket has no peer.")
-        );
+        ?? Volatile.Read(ref _peer)?.ToEndPoint()
+        ?? throw new InvalidOperationException("The socket has no peer.");
+
+    /// <inheritdoc/>
+    EndPoint? IDatagramTransport.RemoteEndPoint => RemoteEndPoint;
 
     /// <inheritdoc/>
     /// <remarks>A connected socket hears only its peer, so this is always that peer.</remarks>
@@ -69,7 +69,7 @@ public sealed class UdpDatagramTransport : IMobileDatagramTransport, IDisposable
         _lastSender switch
         {
             null => _connectedTo,
-            { Size: > 0 } sender => new IPEndPoint(IPAddress.Any, 0).Create(sender),
+            { Size: > 0 } sender => sender.ToEndPoint(),
             _ => null,
         };
 
@@ -160,76 +160,30 @@ public sealed class UdpDatagramTransport : IMobileDatagramTransport, IDisposable
     /// A send the peer's host refused (an ICMP port unreachable reported on an earlier datagram) is
     /// treated as lost: DTLS retransmits, and a peer that is not listening yet may be soon.
     /// </remarks>
-    public async ValueTask SendAsync(
+    public ValueTask SendAsync(
         ReadOnlyMemory<byte> datagram,
         CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            _ = Volatile.Read(ref _peer) is { } peer
-                ? await Socket
-                    .SendToAsync(datagram, SocketFlags.None, peer, cancellationToken)
-                    .ConfigureAwait(false)
-                : await Socket
-                    .SendAsync(datagram, SocketFlags.None, cancellationToken)
-                    .ConfigureAwait(false);
-        }
-        catch (SocketException error) when (IsRefusal(error))
-        {
-            // Deliberately not logged: a refused datagram is a lost datagram, which DTLS recovers from.
-        }
-    }
+    ) => Socket.SendDatagramAsync(datagram, Volatile.Read(ref _peer), cancellationToken);
 
     /// <inheritdoc/>
     /// <remarks>Refusals by the peer's host are skipped, as for <see cref="SendAsync"/>.</remarks>
-    public async ValueTask<int> ReceiveAsync(
-        Memory<byte> buffer,
-        CancellationToken cancellationToken
-    )
-    {
-        while (true)
-        {
-            try
-            {
-                return _lastSender is { } sender
-                    ? await Socket
-                        .ReceiveFromAsync(buffer, SocketFlags.None, sender, cancellationToken)
-                        .ConfigureAwait(false)
-                    : await Socket
-                        .ReceiveAsync(buffer, SocketFlags.None, cancellationToken)
-                        .ConfigureAwait(false);
-            }
-            catch (SocketException error) when (IsRefusal(error))
-            {
-                // Deliberately not logged: a refused datagram is a lost datagram, as in SendAsync.
-            }
-        }
-    }
+    public ValueTask<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken) =>
+        Socket.ReceiveDatagramAsync(buffer, _lastSender, cancellationToken);
 
     /// <inheritdoc/>
     /// <remarks>A connected socket sends only to its peer, which is where its datagrams come from.</remarks>
-    public async ValueTask SendToAsync(
+    public ValueTask SendToAsync(
         ReadOnlyMemory<byte> datagram,
         EndPoint destination,
         CancellationToken cancellationToken
     )
     {
         ArgumentNullException.ThrowIfNull(destination);
-        try
-        {
-            _ = Volatile.Read(ref _peer) is null
-                ? await Socket
-                    .SendAsync(datagram, SocketFlags.None, cancellationToken)
-                    .ConfigureAwait(false)
-                : await Socket
-                    .SendToAsync(datagram, SocketFlags.None, destination, cancellationToken)
-                    .ConfigureAwait(false);
-        }
-        catch (SocketException error) when (IsRefusal(error))
-        {
-            // Deliberately not logged: a refused datagram is a lost datagram, as in SendAsync.
-        }
+        return Socket.SendDatagramAsync(
+            datagram,
+            Volatile.Read(ref _peer) is null ? null : destination.Serialize(),
+            cancellationToken
+        );
     }
 
     /// <inheritdoc/>
@@ -241,9 +195,7 @@ public sealed class UdpDatagramTransport : IMobileDatagramTransport, IDisposable
             return false;
         }
 
-        SocketAddress next = new(sender.Family, sender.Size);
-        sender.Buffer.Span[..sender.Size].CopyTo(next.Buffer.Span);
-        Volatile.Write(ref _peer, next);
+        Volatile.Write(ref _peer, sender.Copy());
         return true;
     }
 
@@ -263,7 +215,4 @@ public sealed class UdpDatagramTransport : IMobileDatagramTransport, IDisposable
                 : IPAddress.Any,
             0
         );
-
-    private static bool IsRefusal(SocketException error) =>
-        error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused;
 }

@@ -74,8 +74,8 @@ internal sealed class ExtensionNegotiation(HandshakeContext context)
     public void AcceptConnectionIds(Extensions extensions)
     {
         if (
-            context.ConnectionIds.Offered is not null
-            && extensions.TryGet(ExtensionType.ConnectionId, out ReadOnlySpan<byte> connectionId)
+            extensions.TryGet(ExtensionType.ConnectionId, out ReadOnlySpan<byte> connectionId)
+            && context.ConnectionIds.Offered is not null
         )
         {
             context.ConnectionIds.Agree(HelloExtensions.ReadConnectionId(connectionId));

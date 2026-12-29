@@ -72,21 +72,17 @@ public sealed partial class NetworkFrameworkInteropTests(TestContext testContext
         string identity = await WriteIdentityAsync(certificates.Client);
         try
         {
-            using ListeningTransport transport = new();
-            using PeerProcess client = Start(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"client {transport.Port} {identity} {Password}"
-                )
-            );
             DtlsServerConnectionOptions options = certificates.ServerOptions();
             options.SrtpProtectionProfiles = [];
             options.CookieExchange = cookieExchange;
-
-            // The clock starts when the client is compiled, long after this side is ready.
-            options.HandshakeTimeout = TimeSpan.FromMilliseconds(TimeLimit);
-
-            await using DtlsConnection connection = await AcceptAsync(transport, options);
+            await using DtlsListener listener = Listen(options);
+            using PeerProcess client = Start(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"client {listener.LocalEndPoint.Port} {identity} {Password}"
+                )
+            );
+            await using DtlsConnection connection = await listener.AcceptConnectionAsync(Token);
 
             await AssertAgreesAsync(connection, client, certificates.Server);
         }

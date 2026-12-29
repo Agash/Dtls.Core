@@ -24,13 +24,17 @@ public abstract class InteropTest(TestContext testContext) : ConnectionTest(test
         return await DtlsConnection.ConnectAsync(transport, options, Token);
     }
 
-    private protected async Task<DtlsConnection> AcceptAsync(
-        IDatagramTransport transport,
-        DtlsServerConnectionOptions options
-    )
+    // A listener on a port of its own on this machine.
+    private protected DtlsListener Listen(DtlsServerConnectionOptions options, int port = 0)
     {
         options.LoggerFactory = Log;
-        return await DtlsConnection.AcceptAsync(transport, options, Token);
+        return DtlsListener.Listen(
+            new DtlsListenerOptions
+            {
+                ListenEndPoint = Loopback.At(port),
+                ConnectionOptions = options,
+            }
+        );
     }
 
     private protected ValueTask SendTextAsync(DtlsConnection connection, string text) =>

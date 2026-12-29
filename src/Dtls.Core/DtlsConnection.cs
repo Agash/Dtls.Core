@@ -6,6 +6,7 @@ using System.Runtime.ExceptionServices;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
+using Dtls.Core.Listening;
 using Dtls.Core.Protocol;
 using Dtls.Core.Records;
 using Microsoft.Extensions.Logging;
@@ -71,7 +72,16 @@ public sealed class DtlsConnection : IAsyncDisposable
         _transport = transport;
         _settings = settings;
         _logger = settings.LoggerFactory.CreateLogger<DtlsConnection>();
-        _association = new Association(new HandshakeContext(settings, this, _logger));
+        var listened = transport as ListenerPeer;
+        _association = new Association(
+            new HandshakeContext(
+                settings,
+                this,
+                _logger,
+                cookies: listened?.Cookies,
+                newConnectionId: listened is null ? null : listened.NewConnectionId
+            )
+        );
         _received = Channel.CreateBounded<ReceivedRecord>(
             new BoundedChannelOptions(settings.ReceiveQueueCapacity)
             {
@@ -94,6 +104,11 @@ public sealed class DtlsConnection : IAsyncDisposable
     /// </summary>
     /// <remarks>It is raised on the thread that made the change, which a handler must not hold up.</remarks>
     public event EventHandler? MaximumApplicationDataSizeChanged;
+
+    /// <summary>
+    /// Gets the peer's address, where this side's datagrams go; null when the transport does not know it.
+    /// </summary>
+    public EndPoint? RemoteEndPoint => _transport.RemoteEndPoint;
 
     /// <summary>
     /// Gets a value indicating whether the handshake resumed an earlier session, which authenticated the peer; see <see
@@ -602,6 +617,7 @@ public sealed class DtlsConnection : IAsyncDisposable
 
         _stop.Dispose();
         _settings.Dispose();
+        (_transport as ListenerPeer)?.Dispose();
     }
 
     internal static async ValueTask<DtlsConnection> StartAsync(

@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net.Security;
-using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
@@ -176,17 +175,7 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         string cipher
     )
     {
-        using ListeningTransport transport = new();
-        using PeerProcess client = await StartAsync(
-            version,
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"s_client -connect 127.0.0.1:{transport.Port} -psk {PskHex} -psk_identity {PskIdentity} "
-                    + $"{Suites(version, cipher)} -keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
-            )
-        );
-        await using DtlsConnection connection = await AcceptAsync(
-            transport,
+        await using DtlsListener listener = Listen(
             new DtlsServerConnectionOptions
             {
                 PreSharedKeySelector = static identity =>
@@ -194,6 +183,15 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
                 CipherSuites = PskSuites(),
             }
         );
+        using PeerProcess client = await StartAsync(
+            version,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"s_client -connect 127.0.0.1:{listener.LocalEndPoint.Port} -psk {PskHex} -psk_identity {PskIdentity} "
+                    + $"{Suites(version, cipher)} -keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
+            )
+        );
+        await using DtlsConnection connection = await listener.AcceptConnectionAsync(Token);
 
         await AssertSameKeysAsync(connection, client);
         await SendTextAsync(connection, "to-openssl\n");
@@ -249,19 +247,8 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         using CertificatePair certificates = new();
         using PemFiles own = await PemFiles.WriteAsync(certificates.Server, Token);
         using PemFiles peer = await PemFiles.WriteAsync(certificates.Client, Token);
-        using ListeningTransport transport = new();
-        using PeerProcess client = await StartAsync(
-            version,
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"s_client -connect 127.0.0.1:{transport.Port} -cert {peer.Certificate} -key {peer.Key} "
-                    + $"-enable_server_rpk -enable_client_rpk -verify_return_error -expected-rpks {own.PublicKey} "
-                    + $"-keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
-            )
-        );
         using ECDsa? key = certificates.Server.GetECDsaPrivateKey();
-        await using DtlsConnection connection = await AcceptAsync(
-            transport,
+        await using DtlsListener listener = Listen(
             new DtlsServerConnectionOptions
             {
                 ServerAuthenticationOptions = new SslServerAuthenticationOptions
@@ -273,6 +260,16 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
                 CookieExchange = cookieExchange,
             }
         );
+        using PeerProcess client = await StartAsync(
+            version,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"s_client -connect 127.0.0.1:{listener.LocalEndPoint.Port} -cert {peer.Certificate} -key {peer.Key} "
+                    + $"-enable_server_rpk -enable_client_rpk -verify_return_error -expected-rpks {own.PublicKey} "
+                    + $"-keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
+            )
+        );
+        await using DtlsConnection connection = await listener.AcceptConnectionAsync(Token);
 
         Assert.IsNull(connection.RemoteCertificate);
         await AssertSameKeysAsync(connection, client);
@@ -316,18 +313,18 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
     {
         using CertificatePair certificates = new();
         using PemFiles pem = await PemFiles.WriteAsync(certificates.Client, Token);
-        using ListeningTransport transport = new();
+        DtlsServerConnectionOptions options = certificates.ServerOptions();
+        options.SrtpProtectionProfiles = [];
+        options.ServerAuthenticationOptions.ClientCertificateRequired = false;
+        await using DtlsListener listener = Listen(options);
         using PeerProcess client = await StartAsync(
             DtlsProtocols.Dtls13,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"s_client -connect 127.0.0.1:{transport.Port} -cert {pem.Certificate} -key {pem.Key} -enable_pha"
+                $"s_client -connect 127.0.0.1:{listener.LocalEndPoint.Port} -cert {pem.Certificate} -key {pem.Key} -enable_pha"
             )
         );
-        DtlsServerConnectionOptions options = certificates.ServerOptions();
-        options.SrtpProtectionProfiles = [];
-        options.ServerAuthenticationOptions.ClientCertificateRequired = false;
-        await using DtlsConnection connection = await AcceptAsync(transport, options);
+        await using DtlsConnection connection = await listener.AcceptConnectionAsync(Token);
         Assert.IsNull(connection.RemoteCertificate);
 
         Assert.IsTrue(await connection.RequestClientCertificateAsync(Token));
@@ -425,14 +422,18 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         using CertificatePair certificates = new();
         DtlsServerConnectionOptions options = certificates.ServerOptions();
 
-        AuthenticationException error = await Assert.ThrowsExactlyAsync<AuthenticationException>(
-            () =>
-                AcceptAsync(DtlsProtocols.Dtls12, LibreSsl, certificates, options)
-        );
-        Assert.AreEqual(
-            DtlsAlert.HandshakeFailure,
-            Assert.IsInstanceOfType<DtlsException>(error.InnerException).Alert
-        );
+        await using (DtlsListener listener = Listen(options))
+        {
+            using var client = PeerProcess.Start(
+                Log,
+                LibreSsl,
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"s_client -dtls1_2 -connect 127.0.0.1:{listener.LocalEndPoint.Port}"
+                )
+            );
+            await Log.WaitForAsync("extended master secret", Token);
+        }
 
         options.RequireExtendedMasterSecret = false;
         await AcceptAsync(DtlsProtocols.Dtls12, LibreSsl, certificates, options);
@@ -475,17 +476,17 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
     )
     {
         using PemFiles pem = await PemFiles.WriteAsync(certificates.Client, Token);
-        using ListeningTransport transport = new();
+        await using DtlsListener listener = Listen(options);
         using PeerProcess client = await StartAsync(
             version,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"s_client -connect 127.0.0.1:{transport.Port} -cert {pem.Certificate} -key {pem.Key} "
+                $"s_client -connect 127.0.0.1:{listener.LocalEndPoint.Port} -cert {pem.Certificate} -key {pem.Key} "
                     + $"-use_srtp SRTP_AES128_CM_SHA1_80 -keymatexport {ExporterLabel} -keymatexportlen {KeyingMaterialLength}"
             ),
             program
         );
-        await using DtlsConnection connection = await AcceptAsync(transport, options);
+        await using DtlsConnection connection = await listener.AcceptConnectionAsync(Token);
 
         await AssertAgreesAsync(connection, client, SrtpProtectionProfile.Aes128CmHmacSha180);
         await SendTextAsync(connection, "to-openssl\n");
@@ -544,18 +545,18 @@ public sealed partial class OpenSslInteropTests(TestContext testContext) : Inter
         bool resumed
     )
     {
-        using ListeningTransport transport = new();
+        DtlsServerConnectionOptions options = certificates.ServerOptions();
+        options.SrtpProtectionProfiles = [];
+        options.SessionTickets = tickets;
+        await using DtlsListener listener = Listen(options);
         using PeerProcess client = await StartAsync(
             version,
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"s_client -connect 127.0.0.1:{transport.Port} -cert {pem.Certificate} -key {pem.Key} {session}"
+                $"s_client -connect 127.0.0.1:{listener.LocalEndPoint.Port} -cert {pem.Certificate} -key {pem.Key} {session}"
             )
         );
-        DtlsServerConnectionOptions options = certificates.ServerOptions();
-        options.SrtpProtectionProfiles = [];
-        options.SessionTickets = tickets;
-        await using DtlsConnection connection = await AcceptAsync(transport, options);
+        await using DtlsConnection connection = await listener.AcceptConnectionAsync(Token);
 
         Assert.AreEqual(resumed, connection.IsResumed);
         Assert.IsNotNull(connection.RemoteCertificate);

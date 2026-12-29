@@ -1,3 +1,5 @@
+using System.Net;
+
 namespace Dtls.Core;
 
 /// <summary>
@@ -13,6 +15,12 @@ namespace Dtls.Core;
 /// </remarks>
 public interface IDatagramTransport
 {
+    /// <summary>
+    /// Gets the peer's address, for <see cref="DtlsConnection.RemoteEndPoint"/>; null when the path has none to name,
+    /// which is the default.
+    /// </summary>
+    EndPoint? RemoteEndPoint => null;
+
     /// <summary>Sends one datagram to the peer.</summary>
     /// <param name="datagram">The datagram; valid only until the returned task completes.</param>
     /// <param name="cancellationToken">Cancels the send.</param>
