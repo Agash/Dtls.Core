@@ -42,6 +42,8 @@ The public API has grown and nothing in it was renamed or removed. Four things b
   now go out in their order.
 - A forged plaintext ACK could make a DTLS 1.3 connection believe that its encrypted messages had arrived.
 - A made-up cookie ended the server's handshake.
+- A `CryptographicException` from the application's certificate validation callback was reported as an unreadable chain,
+  and any exception from it left the peer's certificate undisposed.
 - A client that shares no version or cipher suite with the server waited for its time limit. It is now told at once.
 - A datagram the network refused as too large ended the connection.
 - Genuine fragments of a message were dropped along with forged ones.

@@ -68,76 +68,86 @@ internal sealed class RemoteCertificateValidator(
             throw DtlsException.CorruptCertificate($"it could not be read ({error.Message})");
         }
 
-        // RFC 9846 section 4.5.1.2, RFC 5246 section 7.4.2: it signs the handshake.
-        if (
-            certificate.Extensions.OfType<X509KeyUsageExtension>().FirstOrDefault() is { } usage
-            && !usage.KeyUsages.HasFlag(X509KeyUsageFlags.DigitalSignature)
-        )
-        {
-            certificate.Dispose();
-            throw DtlsException.BadCertificate("its key usage does not include signatures");
-        }
-
-        SslPolicyErrors errors = SslPolicyErrors.None;
-        using X509Chain chain = new();
-        List<X509Certificate2> extra = [];
+        bool accepted = false;
         try
         {
-            if (chainPolicy is not null)
+            // RFC 9846 section 4.5.1.2, RFC 5246 section 7.4.2: it signs the handshake.
+            if (
+                certificate.Extensions.OfType<X509KeyUsageExtension>().FirstOrDefault() is { } usage
+                && !usage.KeyUsages.HasFlag(X509KeyUsageFlags.DigitalSignature)
+            )
             {
-                chain.ChainPolicy = chainPolicy.Clone();
-            }
-            else
-            {
-                chain.ChainPolicy.RevocationMode = revocationMode;
-                chain.ChainPolicy.RevocationFlag = X509RevocationFlag.ExcludeRoot;
-            }
-
-            if (chain.ChainPolicy.ApplicationPolicy.Count == 0)
-            {
-                _ = chain.ChainPolicy.ApplicationPolicy.Add(
-                    new Oid(validatingServer ? ServerAuthentication : ClientAuthentication)
-                );
+                throw DtlsException.BadCertificate("its key usage does not include signatures");
             }
 
-            for (int i = 1; i < chainDer.Count; i++)
+            Decide(sender, certificate, chainDer);
+            accepted = true;
+            return certificate;
+        }
+        finally
+        {
+            if (!accepted)
             {
-                X509Certificate2 intermediate = X509CertificateLoader.LoadCertificate(chainDer[i]);
-                extra.Add(intermediate);
-                _ = chain.ChainPolicy.ExtraStore.Add(intermediate);
+                certificate.Dispose();
+            }
+        }
+    }
+
+    private static SslPolicyErrors Build(
+        X509Chain chain,
+        X509Certificate2 certificate,
+        IReadOnlyList<byte[]> chainDer,
+        List<X509Certificate2> intermediates
+    )
+    {
+        try
+        {
+            foreach (byte[] encoded in chainDer.Skip(1))
+            {
+                intermediates.Add(X509CertificateLoader.LoadCertificate(encoded));
             }
 
-            if (!chain.Build(certificate))
-            {
-                errors |= SslPolicyErrors.RemoteCertificateChainErrors;
-            }
+            chain.ChainPolicy.ExtraStore.AddRange(intermediates.ToArray());
 
+            return chain.Build(certificate)
+                ? SslPolicyErrors.None
+                : SslPolicyErrors.RemoteCertificateChainErrors;
+        }
+        catch (CryptographicException error)
+        {
+            throw DtlsException.CorruptCertificate(
+                $"its chain could not be read ({error.Message})"
+            );
+        }
+    }
+
+    // Throws unless the certificate is accepted. What the application's callback throws reaches the caller as it is.
+    private void Decide(object sender, X509Certificate2 certificate, IReadOnlyList<byte[]> chainDer)
+    {
+        using X509Chain chain = new();
+        chain.ChainPolicy = Policy();
+        List<X509Certificate2> intermediates = [];
+        try
+        {
+            SslPolicyErrors errors = Build(chain, certificate, chainDer, intermediates);
             if (!string.IsNullOrEmpty(targetHost) && !certificate.MatchesHostname(targetHost))
             {
                 errors |= SslPolicyErrors.RemoteCertificateNameMismatch;
             }
 
-            bool accepted = callback is not null
-                ? callback(sender, certificate, chain, errors)
-                : errors == SslPolicyErrors.None;
-            if (!accepted)
+            if (callback is null)
             {
-                certificate.Dispose();
+                if (errors != SslPolicyErrors.None)
+                {
+                    throw DtlsException.BadCertificate($"its validation failed ({errors})");
+                }
+            }
+            else if (!callback(sender, certificate, chain, errors))
+            {
                 throw DtlsException.BadCertificate(
-                    callback is not null
-                        ? "the remote certificate validation callback refused it"
-                        : $"its validation failed ({errors})"
+                    "the remote certificate validation callback refused it"
                 );
             }
-
-            return certificate;
-        }
-        catch (CryptographicException error)
-        {
-            certificate.Dispose();
-            throw DtlsException.CorruptCertificate(
-                $"its chain could not be read ({error.Message})"
-            );
         }
         finally
         {
@@ -149,10 +159,28 @@ internal sealed class RemoteCertificateValidator(
                 }
             }
 
-            foreach (X509Certificate2 intermediate in extra)
+            foreach (X509Certificate2 intermediate in intermediates)
             {
                 intermediate.Dispose();
             }
         }
+    }
+
+    private X509ChainPolicy Policy()
+    {
+        X509ChainPolicy policy = chainPolicy?.Clone()
+            ?? new X509ChainPolicy
+            {
+                RevocationMode = revocationMode,
+                RevocationFlag = X509RevocationFlag.ExcludeRoot,
+            };
+        if (policy.ApplicationPolicy.Count == 0)
+        {
+            _ = policy.ApplicationPolicy.Add(
+                new Oid(validatingServer ? ServerAuthentication : ClientAuthentication)
+            );
+        }
+
+        return policy;
     }
 }
