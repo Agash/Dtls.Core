@@ -1,3 +1,4 @@
+#pragma warning disable CA1506 // The sample shows the whole flow in one place.
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
