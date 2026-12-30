@@ -9,7 +9,6 @@ internal sealed class ExtensionNegotiation(HandshakeContext context)
 {
     private readonly ProtocolSettings _settings = context.Settings;
     private bool _peerStatedRecordSizeLimit;
-    private bool _peerOfferedReturnRoutabilityCheck;
 
     // The return routability check goes with connection IDs, when this side validates new addresses by it
     // (RFC 9853 section 3).
@@ -81,7 +80,7 @@ internal sealed class ExtensionNegotiation(HandshakeContext context)
             context.ConnectionIds.Agree(HelloExtensions.ReadConnectionId(connectionId));
         }
 
-        _peerOfferedReturnRoutabilityCheck = extensions.TryGet(
+        bool peerOffered = extensions.TryGet(
             ExtensionType.ReturnRoutabilityCheck,
             out ReadOnlySpan<byte> check
         );
@@ -91,9 +90,7 @@ internal sealed class ExtensionNegotiation(HandshakeContext context)
         }
 
         context.ConnectionIds.ChecksReturnRoutability =
-            _peerOfferedReturnRoutabilityCheck
-            && UsesReturnRoutabilityCheck
-            && context.ConnectionIds.AreAgreed;
+            peerOffered && UsesReturnRoutabilityCheck && context.ConnectionIds.AreAgreed;
     }
 
     // Client: the server's record size limit, DTLS-SRTP profile and application protocol. Asking for DTLS-SRTP
