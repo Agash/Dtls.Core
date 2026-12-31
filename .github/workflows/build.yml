@@ -153,8 +153,8 @@ jobs:
 
   pack:
     name: Pack
+    # On every run, so a packing error shows before a release.
     needs: [test]
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -178,11 +178,13 @@ jobs:
       # A signed statement, hosted by GitHub, of which workflow and commit produced these exact
       # package files, so a download can be verified as built from this repository.
       - name: Attest build provenance
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ env.NuGetDirectory }}/*.nupkg
 
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         with:
           name: nuget-package
           if-no-files-found: error
