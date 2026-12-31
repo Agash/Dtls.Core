@@ -4,7 +4,7 @@
   <CodeCoverage>
     <Sources>
       <Exclude>
-        <Source>.*[/\]obj[/\].*</Source>
+        <Source>.*[/\\]obj[/\\].*</Source>
       </Exclude>
     </Sources>
     <ModulePaths>
