@@ -142,18 +142,9 @@ jobs:
           path: coverage
 
       - name: Merge
-        shell: pwsh
         run: |
-          $reports = @(Get-ChildItem coverage -Recurse -Filter '*.cobertura.xml' | ForEach-Object FullName)
-          $totals = ./eng/merge-coverage.ps1 -Reports $reports -Output merged.cobertura.xml
-          @(
-            '### Coverage, all legs merged'
-            ''
-            '| Metric | Covered | Total | Rate |'
-            '| --- | ---: | ---: | ---: |'
-            "| Lines | $($totals.LinesCovered) | $($totals.LinesValid) | $($totals.Lines.ToString('P1')) |"
-            "| Branches | $($totals.BranchesCovered) | $($totals.BranchesValid) | $($totals.Branches.ToString('P1')) |"
-          ) | Add-Content $env:GITHUB_STEP_SUMMARY
+          echo '## Coverage, all legs merged' >> "$GITHUB_STEP_SUMMARY"
+          dotnet run eng/MergeCoverage.cs -- coverage merged.cobertura.xml "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         with:
